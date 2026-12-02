@@ -3,20 +3,20 @@
 let
   releases = {
     wordcraft = {
-      version = "0.12.0";
-      hash = "sha256-zZq9DuehG5ha8cFXFlMzLJYHfl3MSLXhh7VcgvR1oz4=";
+      version = "0.19.1";
+      hash = "sha256-7I2MwrkgSsA9E4DOyRDe/fLohQ2T6bh9YYTq/vYZaLQ=";
     };
     gridcraft = {
-      version = "0.13.0";
-      hash = "sha256-IMbFbsH/1rvP/ubN7ljPa1yt0vSgSkNg3XzGTVOtl+U=";
+      version = "0.20.0";
+      hash = "sha256-yZC7gRaNUDgqxRlLCcuT20zTeiHM1RfBkPVVf1cjMWU=";
     };
     deckcraft = {
-      version = "0.12.0";
-      hash = "sha256-SkENPKpCPoc9Dcq1HJjgZYj1W9/PA+nB6RQJqGwI3j4=";
+      version = "0.20.0";
+      hash = "sha256-O6J2y5lLWYqiDfw9MqqjmgJd7qxZrquixVwSCwfZIMg=";
     };
     pdfcraft = {
-      version = "0.15.0";
-      hash = "sha256-sWehjGCnsynwWlu/l+Mtxniq0/jVhm2OQ3j/JCc/gxM=";
+      version = "0.23.2";
+      hash = "sha256-gihdRb2cpFCsRTEyjUW7JfGmBjzpqO8+gMp2V46khX4=";
     };
   };
   libraries = with pkgs; [
