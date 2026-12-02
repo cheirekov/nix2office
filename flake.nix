@@ -214,6 +214,7 @@
           import ./packages/artcraft.nix { pkgs = nixpkgs.legacyPackages.x86_64-linux; }
         );
       };
+      packages.x86_64-linux.drivecraft = import ./packages/drivecraft.nix { inherit pkgs; };
       packages.x86_64-linux.install =
         let
           pkgs = nixpkgs.legacyPackages.x86_64-linux;

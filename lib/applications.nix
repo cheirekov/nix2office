@@ -74,7 +74,10 @@ in
   browser = browsers.${apps.browser};
   extraPackages = map (
     name:
-    pkgs.${(builtins.fromJSON (builtins.readFile ../scripts/nix2office/catalog.json)).${name}.package}
+    if name == "drivecraft" then
+      import ../packages/drivecraft.nix { inherit pkgs; }
+    else
+      pkgs.${(builtins.fromJSON (builtins.readFile ../scripts/nix2office/catalog.json)).${name}.package}
   ) (apps.extra or [ ]);
   officePackages =
     if apps.office == "libreoffice" then

@@ -144,7 +144,14 @@ let
                   directIpAccess = lib.mkForce variant.services;
                 };
                 tools.comma.enable = lib.mkForce variant.services;
-                apps.extra = lib.mkForce (lib.optional variant.services "remmina");
+                apps.extra = lib.mkForce (
+                  lib.optional variant.services "remmina"
+                  ++ lib.optional (builtins.elem name [
+                    "brave"
+                    "hybrid"
+                    "thin"
+                  ]) "drivecraft"
+                );
                 devices.bluetooth = lib.mkForce variant.services;
                 devices.unfreeFirmware = lib.mkForce variant.services;
                 apps.artcraft = lib.mkForce variant.services;
@@ -180,6 +187,11 @@ let
     assert c.services.displayManager.autoLogin.enable == thin;
     assert !thin || c.services.displayManager.autoLogin.user == "maria";
     assert c.services.displayManager.defaultSession == (if office then "xfce" else "none+openbox");
+    assert
+      (builtins.elem "drivecraft" (map lib.getName c.environment.systemPackages)) == builtins.elem name [
+        "brave"
+        "hybrid"
+      ];
     assert (builtins.elem "freerdp" (map lib.getName c.environment.systemPackages)) == hasRdp;
     assert c.services.pcscd.enable == hasRdp;
     assert !thin || builtins.hasAttr "openbox/menu.xml" home.xdg.configFile;
