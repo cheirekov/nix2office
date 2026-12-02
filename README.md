@@ -59,10 +59,22 @@ When combined, the main suite retains its default document handlers.
 
 ## Maintain an installed machine
 
-Use `nix run github:cheirekov/nix2office#maintain -- --edit` to choose additional
-applications and fonts and build locally. Remote activation requires `--apply`,
-verified SSH trust, typed hostname confirmation and the admin sudo password.
-See the [Bulgarian maintenance guide](docs/maintenance-bg.md).
+Office and Hybrid share a software catalog in the installer and in
+`#maintain --edit`. The catalog offers curated applications and searches the
+selected system revision of nixpkgs. Additional attributes are recorded under
+`[apps].packages` in the private `machine.toml`.
+
+From the administrative directory containing `.deployment`:
+
+```sh
+nix run --refresh --option builders '' github:cheirekov/nix2office#maintain -- --edit
+```
+
+The helper builds locally and shows additions, removals and package version
+changes. Run it without `--edit` to keep the current selections, or pass
+`--revision REV` to choose an exact Nix2office Git revision. Remote activation
+requires `--apply`, verified SSH trust, typed hostname confirmation and the admin
+sudo password. See the [Bulgarian maintenance guide](docs/maintenance-bg.md).
 
 ## RDP thin client roles
 
@@ -261,8 +273,11 @@ No extended test suite or machine backup is required for the experimental host.
 
 ## Updates
 
-Update the public inputs explicitly, evaluate and build, and commit the tested
-source. Repin an assistant-created deployment with:
+For installed Office and Hybrid systems, use [the maintenance helper](#maintain-an-installed-machine)
+to build a new generation with the chosen public revision and its locked inputs.
+Maintainers update the public inputs explicitly, evaluate and build, then
+commit the tested source. To repin a deployment from a clean local project
+checkout, use:
 
 ```sh
 nix run .#configure -- --config .deployment/machine.toml --output .deployment --update
