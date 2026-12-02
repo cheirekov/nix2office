@@ -189,9 +189,12 @@ def prepare_rdp_secret(machine, dest):
     run('git', '-C', str(dest), 'add', 'rdp.yaml')
 
 
-def prepare(machine, dest, source, generate_passwords=False, update=False):
+def prepare(machine, dest, source, generate_passwords=False, update=False, *, catalog=None):
     m = validate_machine(machine)
     dest = check_destination(dest, update)
+    if m["role"] != "thin" and m["apps"]["packages"]:
+        from .software import SoftwareCatalog
+        (catalog or SoftwareCatalog(source)).check_packages(m["apps"]["packages"])
     for command in (("git",) if update else ("git", "age-keygen", "sops", "mkpasswd")):
         if not shutil.which(command):
             raise PreparationError(f"Missing {command}; use nix run .#configure or nix develop.")
@@ -310,6 +313,8 @@ def summary(m):
     if m["role"] != "thin":
         print("Comma с готов малък индекс: " + ("включен" if m["tools"]["comma"] else "изключен"))
         print("Допълнителни програми: " + (", ".join(m["apps"]["extra"]) or "няма"))
+        if m["apps"]["packages"]:
+            print("Пакети от nixpkgs: " + ", ".join(m["apps"]["packages"]))
         print(f'Шрифтове: Microsoft Core={m["fonts"]["microsoft_core"]}; Carlito/Caladea={m["fonts"]["office_fallbacks"]}')
     print(f'Клавиатура: US + BG {m["keyboard"]["bulgarian"]}')
     if m["role"] != "thin":

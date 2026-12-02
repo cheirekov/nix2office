@@ -3,10 +3,11 @@ import copy
 import json
 from pathlib import Path
 
-from .config import CATALOG, ConfigError, DEFAULTS, validate_machine, validate_public_key
+from .config import ConfigError, DEFAULTS, validate_machine, validate_public_key
 from .deployment import PreparationError, check_destination, summary
 from .ssh_keys import choose_public_key
 from .hardware import describe_inventory, eligible_disks, machine_hardware, probe
+from .software import SoftwareCatalog, choose_software
 
 
 class Cancelled(Exception):
@@ -41,7 +42,7 @@ def load_inventory(path):
         raise ConfigError("Invalid hardware JSON; use an inventory produced by --probe.") from None
 
 
-def wizard(args):
+def wizard(args, source=None):
     try:
         import questionary as q
     except ImportError:
@@ -173,7 +174,7 @@ def wizard(args):
             ("both", "PDF Arranger + Xournal++"),
         ], m["apps"]["pdf_editor"])
         m["apps"]["nextcloud"] = ask(q.confirm("Nextcloud клиент с автоматично стартиране?", default=True))
-        m["apps"]["extra"] = ask(q.checkbox("Допълнителни програми (Space за избор; може без отметки):", choices=[q.Choice(v["label"], value=k) for k, v in CATALOG.items()]))
+        choose_software(m, q, ask, SoftwareCatalog(source) if source else None)
         m["tools"]["comma"] = ask(q.confirm("Comma — временни програми с готов малък индекс (отделен фиксиран nixpkgs)?", default=False))
         m["fonts"]["office_fallbacks"] = ask(q.confirm("Carlito/Caladea — съвместими заместители за Calibri/Cambria?", default=True))
         m["fonts"]["microsoft_core"] = ask(q.confirm("Microsoft Core Fonts — Times New Roman, Arial и др. (unfree, със собствен лиценз)?", default=False))

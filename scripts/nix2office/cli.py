@@ -58,6 +58,7 @@ def main(legacy=False):
             inventory = load_inventory(args.hardware_json) if args.hardware_json else probe(args.target, args.ssh_config, args.ssh_socket)
             describe_inventory(inventory)
             return 0
+        source = None
         if args.config:
             machine = load_machine(args.config)
             generated = args.generate_passwords
@@ -71,12 +72,12 @@ def main(legacy=False):
         else:
             # Fail before collecting input if no immutable source/output is available.
             source = pinned_source(args.project, args.source)
-            machine, dest, generated = wizard(args)
+            machine, dest, generated = wizard(args, source)
         if args.check:
             summary(machine)
             print("machine.toml: OK. Няма създадени файлове или тайни.")
             return 0
-        source = pinned_source(args.project, args.source)
+        source = source or pinned_source(args.project, args.source)
         dest = check_destination(dest, args.update)
         dest = prepare(machine, dest, source, generated, args.update)
         summary(machine)

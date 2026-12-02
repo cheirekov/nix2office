@@ -62,6 +62,10 @@ class Menus:
         self.answers.pop(message, None)
         save(self.path, {'answers': self.answers})
 
+    def remember(self, message, value):
+        self.answers[message] = value
+        save(self.path, {'answers': self.answers})
+
     def __getattr__(self, name):
         target = getattr(self.q, name)
         if name not in ('text', 'confirm', 'select', 'checkbox'):
@@ -85,8 +89,7 @@ class Menus:
                 def ask(self):
                     answer = question.ask()
                     if answer is not None:
-                        parent.answers[message] = answer
-                        save(parent.path, {'answers': parent.answers})
+                        parent.remember(message, answer)
                     return answer
             return Answer()
         return prompt

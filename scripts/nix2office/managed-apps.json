@@ -1,0 +1,12 @@
+{
+  "firefox([.-].*)?|chromium([.-].*)?|brave|google-chrome(-stable)?": "Браузър по подразбиране",
+  "libreoffice([.-].*)?|onlyoffice-desktopeditors|wordcraft|deckcraft|gridcraft|pdfcraft|artcraft": "Офис приложения",
+  "pdfarranger|xournalpp|atril": "PDF инструменти",
+  "nextcloud-client|nextcloud-desktop": "Nextcloud",
+  "drivecraft": "Допълнителни програми → DriveCraft",
+  "rustdesk(-flutter)?": "Отдалечени връзки и RustDesk поддръжка",
+  "freerdp[0-9]*": "RDP профили в Hybrid",
+  "tailscale|trayscale|zerotierone|wireguard-tools": "VPN инструменти",
+  "corefonts|carlito|caladea": "Шрифтове",
+  "cups|sane-airscan|simple-scan": "Печат и сканиране"
+}

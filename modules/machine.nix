@@ -79,6 +79,7 @@ let
       "nextcloud"
       "artcraft"
       "extra"
+      "packages"
     ];
     keyboard = [ "bulgarian" ];
     sharing = [
@@ -212,6 +213,7 @@ in
       nextcloud = apps.nextcloud or true;
       artcraft = apps.artcraft or false;
       extra = apps.extra or [ ];
+      packages = apps.packages or [ ];
     };
     sharing = {
       mode = sharing.mode or "client";

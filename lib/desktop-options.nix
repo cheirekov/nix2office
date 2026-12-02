@@ -30,6 +30,13 @@ in
       default = [ ];
       description = "Additional applications from the office catalog.";
     };
+    packages = mkOption {
+      type = types.listOf (
+        types.strMatching "[A-Za-z0-9_][A-Za-z0-9_+-]*([.][A-Za-z0-9_][A-Za-z0-9_+-]*)*"
+      );
+      default = [ ];
+      description = "Additional software selected by attribute path in the pinned nixpkgs.";
+    };
     browser = mkOption {
       type = types.enum [
         "firefox-esr"

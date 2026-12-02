@@ -15,6 +15,8 @@ class ConfigError(ValueError):
 
 
 CATALOG = json.loads(Path(__file__).with_name("catalog.json").read_text())
+MANAGED_APPS = json.loads(Path(__file__).with_name("managed-apps.json").read_text())
+PACKAGE_ATTR = r"[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*"
 KIOSK_CLIENTS = json.loads(Path(__file__).with_name("kiosk-clients.json").read_text())
 
 DEFAULTS = {
@@ -32,7 +34,7 @@ DEFAULTS = {
     "fonts": {"microsoft_core": False, "office_fallbacks": True},
     "devices": {"bluetooth": False, "unfree_firmware": False},
     "user": {"name": "office", "full_name": "Офис", "email": ""},
-    "apps": {"browser": "firefox-esr", "office": "libreoffice", "pdf_editor": "pdfarranger", "nextcloud": True, "artcraft": False, "extra": []},
+    "apps": {"browser": "firefox-esr", "office": "libreoffice", "pdf_editor": "pdfarranger", "nextcloud": True, "artcraft": False, "extra": [], "packages": []},
     "keyboard": {"bulgarian": "phonetic"},
     "sharing": {"mode": "client", "workgroup": "WORKGROUP", "folder": "Shared", "network": "0.0.0.0/0", "read_only": False},
     "vpn": {"wireguard": True, "tailscale": False, "zerotier": False, "zerotier_networks": []},
@@ -74,6 +76,14 @@ def pattern(value, field, regex):
     text(value, field)
     if not re.fullmatch(regex, value):
         raise ConfigError(f"{field}: invalid format.")
+
+
+def managed_app_route(attr, name=""):
+    return next(
+        (route for regex, route in MANAGED_APPS.items()
+         if re.fullmatch(regex, attr.rsplit(".", 1)[-1]) or re.fullmatch(regex, name)),
+        None,
+    )
 
 
 def kiosk_client_names(thin):
@@ -196,6 +206,15 @@ def validate_machine(raw):
     extra = m["apps"]["extra"]
     if not isinstance(extra, list) or any(not isinstance(x, str) or x not in CATALOG for x in extra) or len(set(extra)) != len(extra):
         raise ConfigError("apps.extra: choose unique application IDs from the supported catalog.")
+    packages = m["apps"]["packages"]
+    if not isinstance(packages, list):
+        raise ConfigError("apps.packages: expected a list of nixpkgs attribute paths.")
+    for attr in packages:
+        pattern(attr, "apps.packages", PACKAGE_ATTR)
+        if route := managed_app_route(attr):
+            raise ConfigError(f"apps.packages: {attr}: използвай «{route}».")
+    if len(set(packages)) != len(packages):
+        raise ConfigError("apps.packages: expected unique nixpkgs attribute paths.")
     if type(m["tools"]["comma"]) is not bool:
         raise ConfigError("tools.comma: expected true or false.")
     for key, value in m["fonts"].items():
@@ -372,6 +391,8 @@ def dump_machine(machine):
         lines.extend(("", f"[{section}]"))
         arrays_of_tables = {}
         for key, value in values.items():
+            if section == "apps" and key == "packages" and not value:
+                continue
             if section == "thin_client" and key in ("kep_provider", "usb_storage", "allow_other_account", "allow_personal_connections", "aws_workspaces", "native_clients") and not value:
                 continue
             if isinstance(value, list) and value and isinstance(value[0], dict):

@@ -118,6 +118,8 @@ let
               users.allowNoPasswordLogin = true; # Locked accounts in evaluation only.
               nix2office = {
                 role = lib.mkForce role;
+                hardware.memoryMiB = lib.mkForce (if hybrid then 4096 else 1800);
+                hardware.threads = lib.mkForce 8;
                 thinClient = {
                   credentials = lib.mkForce (variant.thinCredentials or "interactive");
                   profiles = lib.mkForce (variant.thinProfiles or [ ]);
@@ -152,6 +154,7 @@ let
                     "thin"
                   ]) "drivecraft"
                 );
+                apps.packages = lib.mkForce [ "mousepad" ];
                 devices.bluetooth = lib.mkForce variant.services;
                 devices.unfreeFirmware = lib.mkForce variant.services;
                 apps.artcraft = lib.mkForce variant.services;
@@ -193,6 +196,18 @@ let
         "hybrid"
       ];
     assert (builtins.elem "freerdp" (map lib.getName c.environment.systemPackages)) == hasRdp;
+    assert (builtins.elem "mousepad" (map lib.getName c.environment.systemPackages)) == office;
+    assert c.programs.firefox.enable == (office && variant.browser == "firefox-esr");
+    assert
+      !c.programs.firefox.enable
+      || (
+        c.programs.firefox.preferences."dom.ipc.processCount" == (if hybrid then 6 else 2)
+        && c.programs.firefox.preferences."browser.tabs.unloadOnLowMemory"
+        &&
+          c.programs.firefox.policies.ExtensionSettings."uBlock0@raymondhill.net".installation_mode
+          == "force_installed"
+      );
+    assert name != "firefox" || c.programs.firefox.preferences."media.ffmpeg.vaapi.enabled";
     assert c.services.pcscd.enable == hasRdp;
     assert !thin || builtins.hasAttr "openbox/menu.xml" home.xdg.configFile;
     assert !thin || lib.hasInfix "-solid '#202d39'" home.xdg.configFile."openbox/autostart".text;

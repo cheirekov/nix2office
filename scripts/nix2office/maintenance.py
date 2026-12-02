@@ -8,8 +8,9 @@ import shlex
 import shutil
 import subprocess
 
-from .config import CATALOG, ConfigError, load_machine
+from .config import ConfigError, load_machine
 from .deployment import PreparationError, pinned_source, prepare, summary
+from .software import SoftwareCatalog, choose_software, show_package_changes
 
 
 def run(command, **kwargs):
@@ -50,15 +51,14 @@ def transfer(system, ssh, password):
                 p.terminate(); p.wait()
 
 
-def edit(machine):
+def edit(machine, catalog):
     import questionary as q
     def ask(prompt):
         result = prompt.ask()
         if result is None:
             raise KeyboardInterrupt
         return result
-    machine['apps']['extra'] = ask(q.checkbox('Допълнителни програми (Space за избор):', choices=[
-        q.Choice(v['label'], value=k, checked=k in machine['apps']['extra']) for k,v in CATALOG.items()]))
+    choose_software(machine, q, ask, catalog)
     from .remote_support import choose
     choose(machine, q, ask)
     machine["tools"]["comma"] = ask(q.confirm("Comma с готов малък индекс (отделен фиксиран nixpkgs)?", default=machine["tools"]["comma"]))
@@ -85,10 +85,14 @@ def main():
     try:
         d=a.deployment.expanduser().absolute()
         machine=load_machine(d/'machine.toml')
-        if a.edit:
-            machine=edit(machine)
         source=pinned_source(Path.cwd(), 'github:cheirekov/nix2office/'+a.revision if a.revision else os.environ.get('NIX2OFFICE_SOURCE'))
-        prepare(machine,d,source,update=True)
+        catalog = SoftwareCatalog(source)
+        previous = list(machine['apps']['packages'])
+        if a.edit:
+            machine=edit(machine, catalog)
+        if machine['role'] != 'thin':
+            show_package_changes(catalog, d/'flake.lock', previous, machine['apps']['packages'])
+        prepare(machine,d,source,update=True,catalog=catalog)
         summary(machine)
         result=d/'result-maintenance'
         run(['nix','build','--option','builders','','--out-link',str(result),

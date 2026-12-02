@@ -1,0 +1,95 @@
+"""Verify catalog selection and version changes without network calls in CI."""
+import contextlib
+import copy
+import io
+import json
+from pathlib import Path
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+
+from nix2office.config import ConfigError, DEFAULTS, dump_machine, validate_machine
+from nix2office.software import SoftwareCatalog, choose_software, locked_nixpkgs, show_package_changes
+from tests.test_wizard_recovery import FakeQ
+
+
+DISK = "/dev/disk/by-id/ata-EXAMPLE"
+OLD_REF = "github:NixOS/nixpkgs/" + "a" * 40
+NEW_REF = "github:NixOS/nixpkgs/" + "b" * 40
+
+
+def deployment_lock(rev):
+    return {
+        "root": "root",
+        "nodes": {
+            "root": {"inputs": {"nix2office": "project"}},
+            "project": {"inputs": {"nixpkgs": "system", "nix-index-database": "comma"}},
+            "system": {"locked": {"type": "github", "owner": "NixOS", "repo": "nixpkgs", "rev": rev}},
+            "comma": {"inputs": {"nixpkgs": "other"}},
+            "other": {"locked": {"type": "github", "owner": "NixOS", "repo": "nixpkgs", "rev": "c" * 40}},
+        },
+    }
+
+
+class SoftwareTests(unittest.TestCase):
+    def test_roundtrip_keeps_managed_selections_and_validates_attributes(self):
+        create = lambda attrs: validate_machine({
+            "disk": DISK, "apps": {"extra": ["drivecraft"], "packages": attrs},
+        })
+        machine = create(["mousepad", "xfce.ristretto"])
+        self.assertEqual(validate_machine(tomllib.loads(dump_machine(machine))), machine)
+        self.assertEqual(machine["apps"]["browser"], "firefox-esr")
+        self.assertNotIn("packages", tomllib.loads(dump_machine(create([])))["apps"])
+        for attrs in (["github:other/repo"], ["foo..bar"], ["mousepad", "mousepad"],
+                      ["rustdesk"], ["firefox-esr"], ["xfce.firefox"], ["libreoffice-fresh"]):
+            with self.subTest(attrs=attrs), self.assertRaises(ConfigError):
+                create(attrs)
+
+    def test_search_redirects_alias_of_managed_package(self):
+        catalog = SoftwareCatalog("example")
+        catalog.nixpkgs = NEW_REF
+        rows = [{"attr": "test-firefox-alias", "name": "firefox", "version": "1", "description": "Browser"}]
+        with patch("nix2office.software.evaluate", return_value=rows):
+            self.assertEqual(catalog.search("test-firefox-alias")[0][2], "managed")
+            with self.assertRaisesRegex(ConfigError, "Браузър по подразбиране"):
+                catalog.check_packages(["test-firefox-alias"])
+
+    def test_shared_menu_adds_and_removes_search_result(self):
+        catalog = SoftwareCatalog("example")
+        machine = copy.deepcopy(DEFAULTS)
+        machine["role"] = "hybrid"
+        machine["apps"]["extra"] = ["vlc"]
+        q = FakeQ()
+        q.overrides = {
+            "Търси допълнителна програма в nixpkgs?": [True, False],
+            "Име на пакет или задача (напр. mousepad, електронна поща):": ["mousepad"],
+            "Избери резултат:": [("mousepad", "packages")],
+        }
+        with patch.object(catalog, "search", return_value=[("mousepad", "Mousepad", "packages")]), \
+             contextlib.redirect_stdout(io.StringIO()):
+            choose_software(machine, q, lambda prompt: prompt.ask(), catalog)
+        self.assertEqual(machine["apps"]["packages"], ["mousepad"])
+        q.overrides["Запази избраните пакети от nixpkgs (Space за премахване):"] = [[]]
+        choose_software(machine, q, lambda prompt: prompt.ask(), catalog)
+        self.assertEqual(machine["apps"]["packages"], [])
+        self.assertEqual(machine["apps"]["extra"], ["vlc"])
+
+    def test_update_compares_system_pins_and_names_unavailable_package(self):
+        catalog = SoftwareCatalog("example")
+        catalog.nixpkgs = NEW_REF
+        self.assertEqual(locked_nixpkgs(deployment_lock("a" * 40), deployment=True), OLD_REF)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "flake.lock"
+            path.write_text(json.dumps(deployment_lock("a" * 40)))
+            rows = [
+                [{"attr": "mousepad", "name": "mousepad", "version": "0.7.0"}],
+                [{"attr": "mousepad", "name": "mousepad", "version": "0.6.5"}],
+            ]
+            with patch("nix2office.software.evaluate", side_effect=rows), contextlib.redirect_stdout(io.StringIO()) as output:
+                show_package_changes(catalog, path, ["mousepad", "ristretto"], ["mousepad"])
+            self.assertIn("Обновяване: mousepad 0.6.5 → 0.7.0", output.getvalue())
+            self.assertIn("Премахване: ristretto", output.getvalue())
+            with patch("nix2office.software.evaluate", return_value=[None]):
+                with self.assertRaisesRegex(ConfigError, "mousepad: пакетът липсва"):
+                    show_package_changes(catalog, path, ["mousepad"], ["mousepad"])

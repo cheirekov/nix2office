@@ -1,9 +1,9 @@
 {
-  "remmina": {"label": "Remmina — отдалечен работен плот (RDP/VNC/SSH)", "package": "remmina"},
-  "vlc": {"label": "VLC — видео и музика", "package": "vlc"},
-  "gimp": {"label": "GIMP — обработка на изображения", "package": "gimp"},
-  "inkscape": {"label": "Inkscape — векторна графика", "package": "inkscape"},
-  "keepassxc": {"label": "KeePassXC — мениджър на пароли", "package": "keepassxc"},
-  "thunderbird": {"label": "Thunderbird — електронна поща", "package": "thunderbird"},
-  "drivecraft": {"label": "DriveCraft — синхронизация на облачни папки (пилот)", "package": "drivecraft"}
+  "remmina": {"label": "Remmina — отдалечен работен плот (RDP/VNC/SSH)", "package": "remmina", "category": "Отдалечена работа", "keywords": "отдалечен работен плот rdp vnc ssh", "light_profile": false},
+  "vlc": {"label": "VLC — видео и музика", "package": "vlc", "category": "Медия", "keywords": "видео музика плеър player", "light_profile": false},
+  "gimp": {"label": "GIMP — обработка на изображения", "package": "gimp", "category": "Графика", "keywords": "редакция снимки изображения графика", "light_profile": false},
+  "inkscape": {"label": "Inkscape — векторна графика", "package": "inkscape", "category": "Графика", "keywords": "вектор графика svg", "light_profile": false},
+  "keepassxc": {"label": "KeePassXC — мениджър на пароли", "package": "keepassxc", "category": "Пароли", "keywords": "пароли мениджър password", "light_profile": true},
+  "thunderbird": {"label": "Thunderbird — електронна поща", "package": "thunderbird", "category": "Поща", "keywords": "поща писма календар e-mail mail", "light_profile": false},
+  "drivecraft": {"label": "DriveCraft — синхронизация на облачни папки (пилот)", "package": "drivecraft", "category": "Файлове и облак", "keywords": "синхронизация облак папки nextcloud onedrive dropbox", "light_profile": false}
 }
