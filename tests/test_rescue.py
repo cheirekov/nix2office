@@ -47,15 +47,26 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class RescueBoundaries(unittest.TestCase):
-    def simulate(self, confirms, typed='wrong-disk', failure=False):
+    def simulate(self, confirms, typed='wrong-disk', failure=False, fresh=False, install_failure=None):
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        destination = Path(private.name) / '.deployment'
+        destination.mkdir()
+        (destination / 'machine.toml').touch()
         args = SimpleNamespace(config=None, update=False, check=False, probe=False, recommend=False,
-            hardware_json=None, ssh_socket=None, ssh_config=None, target='192.0.2.10', output=Path('/tmp/fake-deploy'),
-            resume=True, prepared=False, project=Path('/tmp'), source=None)
+            hardware_json=None, ssh_socket=None, ssh_config=None, target='192.0.2.10', output=destination,
+            resume=not fresh, prepared=fresh, project=Path('/tmp'), source=None)
         machine = validate_machine({'disk':'/dev/disk/by-id/ata-EXAMPLE'})
         calls = []
         def execute(command, **kwargs):
             calls.append(command)
             if failure and 'sudo -n true' in command[-1]:
+                raise subprocess.CalledProcessError(1, command)
+            if '--execute' in command and install_failure:
+                if install_failure != 'transfer':
+                    Path(command[command.index('--format-marker') + 1]).touch()
+                raise subprocess.CalledProcessError(1, command)
+            if '--resume' in command and install_failure == 'unmounted':
                 raise subprocess.CalledProcessError(1, command)
             return subprocess.CompletedProcess(command,0,stdout='192.0.2.10 ssh-ed25519 AAAA\n')
         with patch('questionary.confirm') as confirm, patch('questionary.text') as text, \
@@ -97,6 +108,20 @@ class RescueBoundaries(unittest.TestCase):
         self.assertEqual(len(execute),1)
         self.assertIn('--resume',execute[0])
         self.assertNotIn('--reboot',execute[0])
+
+    def test_interrupted_install_checks_disk_state_before_printing_recovery(self):
+        for failure, hint, verified in (
+            ('transfer', '--prepared', None),
+            ('mounted', '--resume', True),
+            ('unmounted', '--resume', False),
+        ):
+            with self.subTest(failure=failure), contextlib.redirect_stdout(io.StringIO()) as output:
+                calls = self.simulate([True, True, False], typed='/dev/disk/by-id/ata-EXAMPLE',
+                                      fresh=True, install_failure=failure)
+                self.assertIn(hint, output.getvalue().splitlines()[-1])
+                self.assertEqual(any('--resume' in command for command in calls), verified is not None)
+                self.assertEqual('Целевият диск е монтиран.' in output.getvalue(), verified is True)
+                self.assertEqual('Преди продължаване провери дяловете' in output.getvalue(), verified is False)
 
 if __name__=='__main__':
     unittest.main()

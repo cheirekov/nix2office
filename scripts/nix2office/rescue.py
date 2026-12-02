@@ -106,7 +106,8 @@ def install(args):
 ''')
         config.chmod(0o600)
         base = ["ssh", "-F", str(config)]
-        installation_started = False
+        format_marker = private / "format-started"
+        command = None
         try:
             run(base + ["-fN", "rescue"])
             ssh = base + ["-o", "BatchMode=yes", "rescue"]
@@ -143,16 +144,33 @@ def install(args):
             if ask(q.text("За потвърждение въведи целия /dev/disk/by-id/... път:")) != disk:
                 raise Cancelled
             reboot = ask(q.confirm("Рестарт след успешна инсталация?", default=True))
-            installation_started = True
-            run(command + ["--execute"] + (["--reboot"] if reboot else []))
+            run(command + ["--execute", "--format-marker", str(format_marker)] + (["--reboot"] if reboot else []))
             print("Инсталирано. Избери вътрешния SSD от boot менюто и влез с избрания потребител.")
         except (ConfigError, PreparationError, subprocess.CalledProcessError, OSError, KeyboardInterrupt, Cancelled):
             if (dest / 'machine.toml').is_file():
-                print('Конфигурацията е запазена. Продължи без повторно попълване с:')
-                print(recovery_command(host, dest, args.resume or installation_started))
+                print('Конфигурацията е запазена.')
+                resume = args.resume or format_marker.exists()
+                if resume:
+                    if command is not None and resume_mounts_verified(command, args.resume):
+                        print('Целевият диск е монтиран. Продължи без форматиране с:')
+                    else:
+                        print('Преди продължаване провери дяловете и монтирай избрания root на /mnt, '
+                              'а при UEFI и EFI дяла на /mnt/boot. След това използвай:')
+                else:
+                    print('Можеш да повториш инсталацията със запазените настройки с:')
+                print(recovery_command(host, dest, resume))
             else:
                 print('Ако вече си попълвал менютата, отговорите са в локалната .nix2office чернова. Повтори помощника; паролите се въвеждат отново.')
             raise
         finally:
             subprocess.run(base + ["-O", "exit", "rescue"], capture_output=True)
     return 0
+
+
+def resume_mounts_verified(command, resume):
+    check = command if resume else command + ["--resume"]
+    try:
+        run(check, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+        return False
+    return True

@@ -19,6 +19,7 @@ p.add_argument("--deployment", type=Path, default=Path(".deployment"))
 p.add_argument("--execute", action="store_true", help="Actually erase and install the selected disk")
 p.add_argument("--reboot", action="store_true")
 p.add_argument("--resume", action="store_true", help="Reuse the verified disk already mounted at /mnt; never format it")
+p.add_argument("--format-marker", type=Path, help=argparse.SUPPRESS)
 args = p.parse_args()
 deploy = args.deployment.resolve()
 system = (deploy / "result").resolve(strict=True)
@@ -39,6 +40,20 @@ def remote(command, **kwargs):
     return subprocess.run(ssh + [args.target, command], check=True, **kwargs)
 
 
+def check_target_mounts():
+    remote(
+        "set -eu; d=$(readlink -f " + quote(args.disk) + "); "
+        "on_target() { "
+        "s=$(findmnt -rn -o SOURCE --mountpoint \"$1\") && "
+        "test \"$(lsblk -dn -o PARTLABEL \"$s\")\" = \"$2\" && "
+        "test \"$(lsblk -dn -o PKNAME \"$s\")\" = \"$(basename \"$d\")\"; }; "
+        "if ! on_target /mnt disk-system-root; then "
+        "echo 'Mount the selected target root at /mnt before resuming.' >&2; exit 1; fi; "
+        "if test -d /sys/firmware/efi && ! on_target /mnt/boot disk-system-ESP; then "
+        "echo 'Mount the selected target EFI partition at /mnt/boot before resuming.' >&2; exit 1; fi"
+    )
+
+
 if (deploy / "machine.toml").is_file():
     mode = tomllib.loads((deploy / "machine.toml").read_text())["boot_mode"]
     expected_uefi = mode == "uefi"
@@ -54,6 +69,8 @@ remote("set -eu; d=" + quote(args.disk) + "; test -b \"$d\"; "
        "if " + ("false" if args.resume else "lsblk -nr -o MOUNTPOINTS \"$d\" | grep -q '[^[:space:]]'") + "; then "
        "echo 'Refusing to format a mounted disk' >&2; exit 1; fi; "
        "lsblk -dn -o NAME,SIZE,MODEL,TRAN \"$d\"")
+if args.resume:
+    check_target_mounts()
 print(f"Selected system: {system}\nSelected disk: {args.disk}", flush=True)
 if not args.execute:
     print("Preconditions passed. No changes made; --execute is required to install.")
@@ -88,11 +105,11 @@ def transfer(output, target_store):
 if not args.resume:
     print("Transferring disk tool to the live store", flush=True)
     transfer(disko, "/")
+    if args.format_marker:
+        args.format_marker.touch()
     print("Formatting the selected internal disk and mounting /mnt", flush=True)
     remote("sudo -n " + quote(disko))
-remote("set -eu; d=$(readlink -f " + quote(args.disk) + "); "
-       "s=$(findmnt -n -o SOURCE /mnt); "
-       "test \"$(lsblk -dn -o PKNAME \"$s\")\" = \"$(basename \"$d\")\"")
+    check_target_mounts()
 remote("set -eu; s=$(readlink -f /dev/disk/by-partlabel/disk-system-swap); "
        "d=$(readlink -f " + quote(args.disk) + "); "
        "test \"$(lsblk -dn -o PKNAME \"$s\")\" = \"$(basename \"$d\")\"; "

@@ -89,7 +89,7 @@ def main(legacy=False):
         print("Времето за мрежовата проверка изтече; провери IP адреса и връзката.", file=sys.stderr)
         return 1
     except subprocess.CalledProcessError:
-        print("Операцията спря при външна команда. Ако дискът вече е подготвен, повтори #install с --resume; не форматирай отново.", file=sys.stderr)
+        print("Операцията спря при външна команда.", file=sys.stderr)
         return 1
     except (ConfigError, PreparationError, OSError) as e:
         # OSError may include filenames, but never print file contents or child output.

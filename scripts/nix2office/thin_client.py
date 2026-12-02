@@ -45,13 +45,11 @@ def _rdp_port(value):
         raise ConfigError("Портът трябва да е цяло число от 1 до 65535.")
 
 
-def _add_rdp_profiles(tc, names, q, ask, *, required):
-    while (required and not tc["profiles"]) or ask(q.confirm(
-        f'Добави още един RDP профил ({len(tc["profiles"]) + 1})?' if required and tc["profiles"]
-        else "Добавяне на RDP профил?",
-        default=not tc["profiles"],
+def _add_rdp_profiles(tc, names, q, ask):
+    while not tc["profiles"] or ask(q.confirm(
+        f'Добави още един RDP профил ({len(tc["profiles"]) + 1})?', default=False,
     )):
-        prefix = f'RDP {len(tc["profiles"]) + 1} · ' if required else ""
+        prefix = f'RDP {len(tc["profiles"]) + 1} · '
         name = _field(q, ask, f"{prefix}Име на профила (латиница):",
                       lambda value: validate_connection_name(value, names))
         host = _field(q, ask, f"{prefix}Windows хост (IP или име):", _rdp_host)
@@ -125,13 +123,13 @@ def choose(machine, q, ask):
         names = {profile["name"] for profile in tc["profiles"] + tc["portals"]}
         names.update(kiosk_client_names(tc))
         if "rdp" in selected:
-            _add_rdp_profiles(tc, names, q, ask, required=True)
+            _add_rdp_profiles(tc, names, q, ask)
             _choose_rdp_settings(tc, q, ask, is_kiosk=True)
         if "https" in selected:
             _add_portals(tc, names, q, ask)
         _choose_kiosk_startup(tc, q, ask)
     else:
-        _add_rdp_profiles(tc, names, q, ask, required=False)
+        _add_rdp_profiles(tc, names, q, ask)
         _choose_rdp_settings(tc, q, ask, is_kiosk=False)
         tc["native_clients"] = ask(q.checkbox(
             "Допълнителни клиенти за отдалечени връзки (Space избира):",

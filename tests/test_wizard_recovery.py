@@ -32,6 +32,39 @@ class FakeQ:
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_hybrid_uefi_requires_first_rdp_profile_without_efi_cleanup(self):
+        from types import SimpleNamespace
+        from nix2office.hardware import parse_probe
+        from nix2office.wizard import wizard
+        from tests.test_assistant import inventory_text
+
+        with tempfile.TemporaryDirectory() as d:
+            args = SimpleNamespace(output=Path(d)/'.deployment', target='rescue', hardware_json=None,
+                                   ssh_config=None, ssh_socket=None, generate_passwords=False)
+            inventory = parse_probe(inventory_text())
+            inventory['boot_mode'] = 'uefi'
+            q = FakeQ()
+            q.overrides = {
+                'Роля на машината:': ['hybrid'],
+                'RDP 1 · Име на профила (латиница):': ['windows'],
+                'RDP 1 · Windows хост (IP или име):': ['192.0.2.22'],
+                'RDP 1 · Windows потребител:': ['test-user'],
+                'RDP 1 · RemoteApp (пълен път или alias, разделени със запетая; може празно):': [''],
+                'Да включа SSH за admin само с публичен ключ?': [False],
+                'SSH ще е изключен. Продължавам без отдалечен SSH достъп?': [True],
+            }
+            with patch.dict('sys.modules', questionary=q), \
+                 patch('nix2office.wizard.probe', return_value=inventory), \
+                 patch('nix2office.wizard.check_destination', return_value=args.output), \
+                 patch('subprocess.run') as external, contextlib.redirect_stdout(io.StringIO()):
+                machine, _, _ = wizard(args)
+            external.assert_not_called()
+            self.assertEqual(machine['boot_mode'], 'uefi')
+            self.assertEqual([p['name'] for p in machine['thin_client']['profiles']], ['windows'])
+            prompts = dict(q.prompts)
+            self.assertNotIn('Добавяне на RDP профил?', prompts)
+            self.assertFalse(prompts['Добави още един RDP профил (2)?']['default'])
+
     def test_full_wizard_defaults_and_checkpoint(self):
         import json
         from types import SimpleNamespace
