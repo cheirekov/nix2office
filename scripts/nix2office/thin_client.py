@@ -142,8 +142,10 @@ def choose(machine, q, ask):
 
 
 def _choose_rdp_settings(tc, q, ask, *, is_kiosk):
+    interactive_label = ('Интерактивно (не се записва)' if is_kiosk else
+                         'Графичен диалог за паролата (не се записва)')
     tc['credentials'] = ask(q.select('RDP парола:', choices=[
-        q.Choice('Интерактивно (не се записва)', value='interactive'),
+        q.Choice(interactive_label, value='interactive'),
         q.Choice('sops-nix криптирана', value='sops'),
     ], default=tc['credentials']))
     tc['allow_other_account'] = ask(q.confirm(

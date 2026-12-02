@@ -130,8 +130,12 @@ def ask_other_account(dialog, profile, default_user=""):
     name = user.stdout.removesuffix("\n").strip()
     if not name or any(c in name for c in "\r\n\x00"):
         return None
+    return ask_profile_password(dialog, profile, name)
+
+
+def ask_profile_password(dialog, profile, user):
     password = subprocess.run(
-        [dialog, "--password", title],
+        [dialog, "--password", f'--title=Вход в Windows — {profile["name"]}'],
         capture_output=True, text=True, check=False,
     )
     if password.returncode:
@@ -139,7 +143,7 @@ def ask_other_account(dialog, profile, default_user=""):
     secret = password.stdout.removesuffix("\n")
     if not secret or any(c in secret for c in "\r\n\x00"):
         return None
-    return name, secret
+    return user, secret
 
 
 def _run_once(config, profile, password_file, app=None, shell=None, *, account=None):
@@ -383,11 +387,18 @@ def run_profile(config, profile, args):
                 print(f"RDP хост {host}:{port} не отговаря; спирам.", file=sys.stderr)
                 return 3
 
+    password_dialog = config.get("password_dialog")
+    connection = {}
+    if password_dialog and config.get("credentials") == "interactive":
+        account = ask_profile_password(password_dialog, profile, profile["user"])
+        if account is None:
+            return 0
+        connection["account"] = account
     attempts = max(1, args.attempts)
     for attempt in range(1, attempts + 1):
         if attempt > 1:
             print(f"Повтарям RDP ({attempt}/{attempts}) ...", file=sys.stderr)
-        last = _run_once(config, profile, password_file, args.app, args.shell)
+        last = _run_once(config, profile, password_file, args.app, args.shell, **connection)
         if args.normalize_session_exit and last in NORMAL_SESSION_EXITS:
             return 0
         if last not in RETRY_EXIT_CODES:

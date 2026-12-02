@@ -214,6 +214,26 @@ class RdpLaunchTests(unittest.TestCase):
             self.assertIn("prompt for credentials:i:1", result["rdp"])
             self.assertNotIn("password:s:", result["rdp"])
 
+    def test_graphical_profile_password_uses_configured_user_and_stdin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = write_config(tmp, [{"name": "win", "host": "192.0.2.10", "user": "accountant"}],
+                                  redirect=["clipboard"])
+            settings = json.loads(config.read_text())
+            settings["password_dialog"] = "zenity"
+            config.write_text(json.dumps(settings))
+            argv = ["--config", str(config), "--profile", "win"]
+            with patch.object(rdp_launch.subprocess, "run", side_effect=[
+                SimpleNamespace(returncode=0, stdout="test-password\n"),
+                SimpleNamespace(returncode=0),
+            ]) as run:
+                self.assertEqual(rdp_launch.main(argv), 0)
+            self.assertEqual(run.call_args_list[0].args[0][:2], ["zenity", "--password"])
+            self.assertEqual(run.call_args.args[0], ["xfreerdp", "/args-from:stdin"])
+            self.assertIn("/u:accountant\n/p:test-password\n", run.call_args.kwargs["input"])
+            with patch.object(rdp_launch.subprocess, "run", return_value=SimpleNamespace(returncode=1)) as run:
+                self.assertEqual(rdp_launch.main(argv), 0)
+                run.assert_called_once()
+
     def test_wait_for_file_present(self):
         with tempfile.TemporaryDirectory() as tmp:
             secret = Path(tmp) / "secret"

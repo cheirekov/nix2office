@@ -88,6 +88,8 @@ let
   configJson = pkgs.writeText "rdp-config.json" (
     builtins.toJSON {
       credentials = thin.credentials;
+      password_dialog =
+        if !thinOnly && thin.credentials == "interactive" then lib.getExe pkgs.zenity else null;
       account_dialog = if thin.allowOtherAccount then lib.getExe pkgs.zenity else null;
       personal_dialog = if thin.allowPersonalConnections then lib.getExe pkgs.zenity else null;
       redirect = thin.redirect;
@@ -126,14 +128,14 @@ let
       full = lib.imap1 (
         i: p:
         lib.nameValuePair "rdp-full-${toString i}" (
-          entry "RDP — ${p.name}" "Пълна отдалечена сесия" ''${launcher} --profile "${p.name}"''
+          entry "${p.name} · RDP" "Пълна отдалечена сесия" ''${launcher} --profile "${p.name}"''
         )
       ) thin.profiles;
       otherAccounts = lib.optionals thin.allowOtherAccount (
         lib.imap1 (
           i: p:
           lib.nameValuePair "rdp-other-account-${toString i}" (
-            entry "Вход с друг акаунт — ${p.name}" "Въведи Windows потребител и парола" ''
+            entry "${p.name} · Друг вход" "Вход с друг Windows акаунт" ''
               ${launcher} --profile "${p.name}" --other-account
             ''
           )
