@@ -2,9 +2,9 @@
 
 ## Evidence and scope
 
-Investigated on 2026-10-30 with Nix 2.31.4, x86_64-linux and the repository's
-locked nixpkgs revision `718f670e845328e9c2cecdd832835712b2cbd065` (Fontconfig
-2.17.1). Release versions and source hashes remain unchanged.
+The original investigation used Nix 2.31.4 on x86_64-linux on 2026-10-30
+and nixpkgs revision `718f670e845328e9c2cecdd832835712b2cbd065` (Fontconfig
+2.17.1). The versions below describe that investigation.
 
 - [WordCraft 0.12.0 font directory selection](https://github.com/storytold/wordcraft/blob/3de6ff95af86c19d67030cd96dba15cd6a45a25e/crates/fonts/src/fontdb/names.rs#L201):
   scans FHS/user font directories and Flatpak's `/run/host/fonts` paths. Its
@@ -47,7 +47,17 @@ mount adapter, not a security sandbox. It does not install missing proprietary
 fonts, implement Fontconfig aliases in WordCraft's own renderer, or alter
 GridCraft's discovery/menu policy.
 
-## Verification
+## Verification on WordCraft 0.19.1
+
+The six font tests below also pass with WordCraft 0.19.1. Use the individual
+WordCraft package as `--package` so both its CLI wrapper and the original
+executable in `libexec/` are available. Find that package with
+`dirname "$(dirname "$(readlink -f "$artcraft/bin/wordcraft-cli")")"`, where
+`artcraft` is the output path of `nix build .#artcraft --print-out-paths`.
+The 0.19.1 CLI also preserved Bulgarian text when saving and reopening
+a DOCX and when exporting that document as PDF.
+
+## Original verification on WordCraft 0.12.0
 
 All commands ran from `/home/yc/work/nix2office` unless stated otherwise:
 
