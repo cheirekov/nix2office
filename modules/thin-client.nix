@@ -92,6 +92,7 @@ let
         if !thinOnly && thin.credentials == "interactive" then lib.getExe pkgs.zenity else null;
       account_dialog = if thin.allowOtherAccount then lib.getExe pkgs.zenity else null;
       personal_dialog = if thin.allowPersonalConnections then lib.getExe pkgs.zenity else null;
+      show_managed_profiles = !thinOnly;
       redirect = thin.redirect;
       usb_storage = usbStorage;
       usb_action = if usbStorage then toString usbAction else null;
@@ -122,6 +123,7 @@ let
       "RemoteAccess"
     ];
     settings."X-Nix2office-Managed" = "true";
+    settings.StartupNotify = "true";
   };
   entries =
     let

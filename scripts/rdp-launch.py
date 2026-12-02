@@ -133,10 +133,15 @@ def ask_other_account(dialog, profile, default_user=""):
     return ask_profile_password(dialog, profile, name)
 
 
-def ask_profile_password(dialog, profile, user):
+def ask_profile_password(dialog, profile, user, *, show_username=False):
+    fields = ["--password"]
+    env = None
+    if show_username:
+        fields = ["--entry", "--hide-text", "--no-markup", f"--text=Парола за Windows потребител {user}"]
+        env = {**os.environ, "GSK_RENDERER": "cairo"}
     password = subprocess.run(
-        [dialog, "--password", f'--title=Вход в Windows — {profile["name"]}'],
-        capture_output=True, text=True, check=False,
+        [dialog, f'--title=Вход в Windows — {profile["name"]}', *fields],
+        capture_output=True, text=True, check=False, env=env,
     )
     if password.returncode:
         return None
@@ -234,6 +239,10 @@ def run_manual_account(dialog, config, profile, default_user=""):
     if account is None:
         return 0
     status = _run_once(config, profile, None, account=account)
+    return report_graphical_result(dialog, status)
+
+
+def report_graphical_result(dialog, status):
     if status in NORMAL_SESSION_EXITS:
         return 0
     subprocess.run([
@@ -268,7 +277,7 @@ def personal_profile(name, host, port, user):
     return {"name": name, "host": host, "port": int(port), "user": user}
 
 
-def personal_menu(dialog, config):
+def personal_menu(dialog, config, args):
     title = "--title=Лични RDP връзки"
 
     def prompt(*args):
@@ -294,6 +303,7 @@ def personal_menu(dialog, config):
     directory = state_home / "nix2office"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = directory / "rdp-connections.json"
+    managed = config["profiles"] if config.get("show_managed_profiles") else []
     with (directory / "rdp-connections.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -314,7 +324,11 @@ def personal_menu(dialog, config):
             return 1
 
         while True:
-            rows = ["add", "Добави връзка", ""]
+            rows = []
+            for index, profile in enumerate(managed):
+                rows.extend([f"managed:{index}", f'{profile["name"]} · Готов профил',
+                             f'{profile["host"]} · {profile["port"]}'])
+            rows.extend(["add", "Добави връзка", ""])
             for index, profile in enumerate(profiles):
                 rows.extend([str(index), profile["name"], f'{profile["host"]} · {profile["port"]}'])
             chosen = prompt("--list", "--width=560", "--height=360", "--ok-label=Избери",
@@ -323,6 +337,12 @@ def personal_menu(dialog, config):
             if not chosen:
                 return 0
             try:
+                if chosen.startswith("managed:"):
+                    index = int(chosen.removeprefix("managed:"))
+                    if not 0 <= index < len(managed):
+                        raise ValueError("Избери връзка от списъка.")
+                    run_profile(config, managed[index], args)
+                    continue
                 if chosen == "add":
                     profile = edit({})
                     if profile is None:
@@ -388,17 +408,17 @@ def run_profile(config, profile, args):
                 return 3
 
     password_dialog = config.get("password_dialog")
-    connection = {}
-    if password_dialog and config.get("credentials") == "interactive":
-        account = ask_profile_password(password_dialog, profile, profile["user"])
+    if password_dialog:
+        account = ask_profile_password(password_dialog, profile, profile["user"], show_username=True)
         if account is None:
             return 0
-        connection["account"] = account
+        status = _run_once(config, profile, None, args.app, args.shell, account=account)
+        return report_graphical_result(password_dialog, status)
     attempts = max(1, args.attempts)
     for attempt in range(1, attempts + 1):
         if attempt > 1:
             print(f"Повтарям RDP ({attempt}/{attempts}) ...", file=sys.stderr)
-        last = _run_once(config, profile, password_file, args.app, args.shell, **connection)
+        last = _run_once(config, profile, password_file, args.app, args.shell)
         if args.normalize_session_exit and last in NORMAL_SESSION_EXITS:
             return 0
         if last not in RETRY_EXIT_CODES:
@@ -443,7 +463,7 @@ def main(argv=None):
         dialog = config.get("personal_dialog")
         if not dialog:
             parser.error("Personal RDP connections are disabled.")
-        return personal_menu(dialog, config)
+        return personal_menu(dialog, config, args)
     profile = next((p for p in config.get("profiles", []) if p.get("name") == args.profile), None)
     if profile is None:
         sys.exit(f"Unknown RDP profile: {args.profile}")

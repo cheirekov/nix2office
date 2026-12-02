@@ -227,12 +227,33 @@ class RdpLaunchTests(unittest.TestCase):
                 SimpleNamespace(returncode=0),
             ]) as run:
                 self.assertEqual(rdp_launch.main(argv), 0)
-            self.assertEqual(run.call_args_list[0].args[0][:2], ["zenity", "--password"])
+            dialog = run.call_args_list[0].args[0]
+            self.assertIn("--hide-text", dialog)
+            self.assertIn("--text=Парола за Windows потребител accountant", dialog)
             self.assertEqual(run.call_args.args[0], ["xfreerdp", "/args-from:stdin"])
             self.assertIn("/u:accountant\n/p:test-password\n", run.call_args.kwargs["input"])
             with patch.object(rdp_launch.subprocess, "run", return_value=SimpleNamespace(returncode=1)) as run:
                 self.assertEqual(rdp_launch.main(argv), 0)
                 run.assert_called_once()
+
+    def test_managed_profile_in_personal_menu_opens_without_saving_it(self):
+        profile = {"name": "100", "host": "192.0.2.10", "user": "accountant", "port": 3389}
+        with tempfile.TemporaryDirectory() as tmp:
+            config = write_config(tmp, [profile])
+            settings = json.loads(config.read_text())
+            settings.update(personal_dialog="zenity", show_managed_profiles=True)
+            config.write_text(json.dumps(settings))
+            argv = ["--config", str(config), "--personal"]
+            with patch.dict(os.environ, XDG_STATE_HOME=tmp), \
+                 patch.object(rdp_launch, "run_profile") as run_profile, \
+                 patch.object(rdp_launch.subprocess, "run", side_effect=[
+                     SimpleNamespace(returncode=0, stdout="managed:0\n"),
+                     SimpleNamespace(returncode=1, stdout=""),
+                 ]) as run:
+                self.assertEqual(rdp_launch.main(argv), 0)
+            self.assertIn("100 · Готов профил", run.call_args_list[0].args[0])
+            self.assertEqual(run_profile.call_args.args[1], profile)
+            self.assertFalse((Path(tmp) / "nix2office/rdp-connections.json").exists())
 
     def test_wait_for_file_present(self):
         with tempfile.TemporaryDirectory() as tmp:
