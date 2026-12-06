@@ -117,7 +117,7 @@ def install(args):
                 local_args = SimpleNamespace(**vars(args))
                 local_args.target, local_args.ssh_config, local_args.ssh_socket = "rescue", config, socket
                 local_args.draft_scope = host
-                machine, dest, generated = wizard(local_args, source)
+                machine, dest, generated = wizard(local_args, source, sectioned=True, inventory=inventory)
                 dest = prepare(machine, dest, source, generated)
                 (dest / "hardware.json").write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n")
                 (dest / "hardware.json").chmod(0o600)

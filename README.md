@@ -64,6 +64,11 @@ Office and Hybrid share a software catalog in the installer and in
 selected system revision of nixpkgs. Additional attributes are recorded under
 `[apps].packages` in the private `machine.toml`.
 
+The installer and maintenance use the same terminal navigation. Open a section
+with the arrow keys or Tab and Enter, then review the plan. For a package-only
+edit, open **Програми** and then **Преглед и build**. Use **Обновяване** to
+choose a different system revision.
+
 From the administrative directory containing `.deployment`:
 
 ```sh

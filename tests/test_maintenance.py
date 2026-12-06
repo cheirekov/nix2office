@@ -5,17 +5,48 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
+from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from nix2office import maintenance as m
 from nix2office.config import ConfigError,validate_machine
+from nix2office.deployment import _flake
 
 SYSTEM='/nix/store/'+'a'*32+'-nixos-system-office1-test'
 OLD='/nix/store/'+'b'*32+'-nixos-system-office1-old'
+PIN = 'github:cheirekov/nix2office/' + 'a' * 40
+HELPER = 'github:cheirekov/nix2office/' + 'b' * 40
+EXPLICIT = 'github:cheirekov/nix2office/' + 'c' * 40
+MACHINE = """version = 1
+hostname = "office1"
+disk = "/dev/disk/by-id/ata-EXAMPLE"
+
+[user]
+name = "office"
+full_name = "Тест"
+
+[apps]
+browser = "chromium" # local browser choice
+extra = ["vlc", "remmina"]
+
+[vpn]
+wireguard = false
+"""
 
 class MaintenanceTests(unittest.TestCase):
+    def test_interactive_maintenance_opens_dashboard_and_can_cancel(self):
+        for flags in ([], ["--apply", "--target", "admin@192.0.2.10"]):
+            with self.subTest(flags=flags), patch.object(sys, "argv", ["maintain", *flags]), \
+                 patch.object(m.os, "isatty", return_value=True), \
+                 patch.object(m, "edit", side_effect=KeyboardInterrupt) as edit, \
+                 patch.object(m, "run") as build, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(m.main(), 130)
+                edit.assert_called_once_with(Path(".deployment").absolute(), None)
+                build.assert_not_called()
+
     def test_catalog_and_font_validation(self):
         v=validate_machine({'disk':'/dev/disk/by-id/ata-EXAMPLE','fonts':{'microsoft_core':True},'apps':{'extra':['remmina','vlc']}})
         self.assertTrue(v['fonts']['microsoft_core'])
@@ -73,3 +104,136 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(len(activate),1)
         self.assertIn(OLD,activate[0])
         self.assertIn(SYSTEM,activate[0])
+
+
+class EditTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.deployment = Path(temp.name)
+        self.machine = self.deployment / "machine.toml"
+        self.machine.write_text(MACHINE, encoding="utf-8")
+        self.flake = self.deployment / "flake.nix"
+        self.flake.write_text("# local flake comment\n" + _flake(PIN), encoding="utf-8")
+        (self.deployment / ".nix2office.json").write_text('{"user":"office"}')
+        (self.deployment / "secrets.yaml").write_text("TEST_ONLY")
+        self.prompts = []
+        self.output = io.StringIO()
+
+    def edit(self, sections, answers, *, packages=True, select=None, revision=None, rustdesk=None):
+        args = ["maintain", "--edit", "--deployment", str(self.deployment)]
+        if revision:
+            args += ["--revision", revision]
+        responses = iter(answers)
+
+        def prompt(label, **kwargs):
+            self.prompts.append((label, kwargs))
+            return SimpleNamespace(ask=lambda: next(responses))
+
+        q = SimpleNamespace(confirm=prompt, select=prompt, Choice=lambda label, **kw: (label, kw))
+        resolve = Path.resolve
+
+        def resolve_result(path, *args, **kwargs):
+            if path.name == "result-maintenance":
+                return Path(SYSTEM)
+            return resolve(path, *args, **kwargs)
+
+        def program_selection(draft, q, ask, catalog):
+            self.catalog_source = catalog.source if catalog else None
+            if select is not None:
+                draft["apps"]["packages"] = select
+
+        with (
+            patch.dict(sys.modules, {"questionary": q}),
+            patch.dict(m.os.environ, {"NIX2OFFICE_SOURCE": HELPER}),
+            patch.object(sys, "argv", args),
+            patch.object(m, "choose_section", side_effect=sections) as self.dashboard,
+            patch.object(m, "supports_packages", side_effect=lambda pin: pin != PIN or packages) as self.capability,
+            patch.object(m, "choose_software", side_effect=program_selection) as self.software,
+            patch.object(m, "choose_remote_support", side_effect=rustdesk),
+            patch.object(m.SoftwareCatalog, "check_packages", return_value={"mousepad": "0.6"}) as self.package_check,
+            patch.object(m, "prepare_rustdesk_secret") as self.prepare_secret,
+            patch.object(m, "run") as self.build,
+            patch.object(Path, "resolve", resolve_result),
+            contextlib.redirect_stdout(self.output),
+        ):
+            return m.main()
+
+    def test_package_edit_keeps_compatible_pin_and_nonselected_settings(self):
+        original_flake = self.flake.read_bytes()
+        self.assertEqual(self.edit(["programs", "review"], [True], select=["mousepad"]), 0)
+        self.assertEqual(self.catalog_source, PIN)
+        self.capability.assert_called_once_with(PIN)
+        self.assertEqual(self.flake.read_bytes(), original_flake)
+        result = self.machine.read_text(encoding="utf-8")
+        self.assertEqual(result.replace('packages = ["mousepad"]\n', ""), MACHINE)
+        self.assertIn('apps.packages: [] → ["mousepad"]', self.output.getvalue())
+        self.assertNotIn("Nix2office pin:", self.output.getvalue())
+        self.build.assert_called_once()
+
+    def test_legacy_pin_migration_is_optional(self):
+        original_flake = self.flake.read_bytes()
+        self.assertEqual(self.edit(["programs", "review"], [True, False, True], packages=False), 0)
+        self.assertIsNone(self.catalog_source)
+        self.assertEqual(self.flake.read_bytes(), original_flake)
+        self.assertEqual(self.machine.read_text(encoding="utf-8"), MACHINE)
+        self.build.assert_called_once()
+
+    def test_migration_must_be_selected_and_reviewed(self):
+        self.assertEqual(self.edit(["programs", "review"], [True, True, True],
+                                   packages=False, select=["mousepad"]), 0)
+        self.assertEqual(self.catalog_source, HELPER)
+        self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(HELPER))
+        self.assertEqual(self.output.getvalue().count(f"Nix2office pin: {PIN} → {HELPER}"), 2)
+        self.build.assert_called_once()
+
+    def test_declined_review_then_dashboard_exit_writes_nothing(self):
+        original_flake = self.flake.read_bytes()
+        self.assertEqual(self.edit(["programs", "review", None], [True, True, False],
+                                   packages=False, select=["mousepad"]), 130)
+        self.assertEqual(self.flake.read_bytes(), original_flake)
+        self.assertEqual(self.machine.read_text(encoding="utf-8"), MACHINE)
+        self.prepare_secret.assert_not_called()
+        self.build.assert_not_called()
+
+    def test_update_changes_only_pin(self):
+        self.assertEqual(self.edit(["update", "review"], [HELPER, True]), 0)
+        self.assertEqual(self.machine.read_text(encoding="utf-8"), MACHINE)
+        self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(HELPER))
+        self.assertIn(f"Nix2office pin: {PIN} → {HELPER}", self.output.getvalue())
+        self.capability.assert_not_called()
+
+    def test_revision_and_fonts_diff(self):
+        self.assertEqual(self.edit(["fonts", "review"], [True, True, True], revision="c" * 40), 0)
+        settings = tomllib.loads(MACHINE)
+        settings["fonts"] = {"microsoft_core": True}
+        self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)
+        self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(EXPLICIT))
+        self.assertEqual((self.deployment / "secrets.yaml").read_text(), "TEST_ONLY")
+        self.assertIn("fonts.microsoft_core: false → true", self.output.getvalue())
+        self.assertNotIn("fonts.office_fallbacks:", self.output.getvalue())
+        self.prepare_secret.assert_not_called()
+
+    def test_cancelled_section_discards_partial_change(self):
+        self.assertEqual(self.edit(["fonts", "comma", "review"], [False, None, True, True]), 0)
+        settings = tomllib.loads(MACHINE)
+        settings["tools"] = {"comma": True}
+        self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)
+        self.assertNotIn("fonts.", self.output.getvalue())
+
+    def test_rustdesk_secret_is_reviewed_before_preparation(self):
+        def enable(draft, q, ask):
+            draft["remote_support"].update(
+                mode="unattended", id_server="support.example", relay_server="support.example",
+                public_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            )
+
+        self.assertEqual(self.edit(["rustdesk", "review", None], [False], rustdesk=enable), 130)
+        self.assertIn("rustdesk.yaml: създаване", self.output.getvalue())
+        self.assertIn('remote_support.mode: "off" → "unattended"', self.output.getvalue())
+        self.prepare_secret.assert_not_called()
+        self.assertEqual(self.machine.read_text(encoding="utf-8"), MACHINE)
+
+    def test_empty_packages_are_omitted_when_downgrading(self):
+        original = MACHINE.replace("[apps]\n", '[apps]\npackages = ["mousepad"]\n')
+        self.assertEqual(m.render_machine(original, {"apps": {"packages": []}}), MACHINE)
