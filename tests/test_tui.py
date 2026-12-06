@@ -1,0 +1,36 @@
+"""Exercise the shared dashboard with real key bindings and terminal layout."""
+from io import StringIO
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+from prompt_toolkit.application import create_app_session
+from prompt_toolkit.data_structures import Size
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from nix2office.tui import Section, choose_section
+
+
+class DashboardTests(unittest.TestCase):
+    def test_dashboard_renders_and_opens_selected_section_at_different_sizes(self):
+        sections = [
+            Section("programs", "Програми", "DriveCraft"),
+            Section("fonts", "Шрифтове", "Carlito/Caladea"),
+            Section("review", "Преглед и build", "Потвърди локалния build"),
+        ]
+        for rows, columns in ((25, 120), (15, 62), (8, 44)):
+            with self.subTest(rows=rows, columns=columns), create_pipe_input() as keys:
+                terminal = DummyOutput()
+                screen = StringIO()
+                keys.send_text("\t\r\x03")
+                with patch.object(terminal, "get_size", return_value=Size(rows, columns)), \
+                     patch.object(terminal, "write", side_effect=screen.write), \
+                     patch("prompt_toolkit.output.create_output", return_value=terminal), \
+                     create_app_session(input=keys, output=terminal):
+                    result = choose_section("Поддръжка", "Hybrid", sections, default="fonts")
+                self.assertEqual(result, "review")
+                self.assertIn("Nix2office", screen.getvalue())
+                self.assertIn("Esc Изход", screen.getvalue())
