@@ -1,9 +1,14 @@
 {
   description = "A lightweight Bulgarian NixOS office desktop with a familiar layout";
 
+  nixConfig = {
+    extra-substituters = [ "https://cache.cyberus-linux.com" ];
+    extra-trusted-public-keys = [ "ctrl-os:baPzGxj33zp/P+GAIJXsr8ss9Law+qEEFViX1+flbv8=" ];
+  };
+
   inputs = {
     nix-index-database.url = "github:nix-community/nix-index-database";
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "https://channels.cyberus-linux.com/channel/cyberus-linux-26.05.tar.xz";
     home-manager = {
       url = "github:nix-community/home-manager/release-26.05";
       inputs.nixpkgs.follows = "nixpkgs";
