@@ -1,16 +1,33 @@
 """Build and explicitly apply an existing private deployment. Never invokes disko."""
 import argparse
+from copy import deepcopy
 import getpass
+import json
 import os
 from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
+import tomllib
 
-from .config import ConfigError, load_machine
-from .deployment import PreparationError, pinned_source, prepare, summary
-from .software import SoftwareCatalog, choose_software, show_package_changes
+from .config import ConfigError, load_machine, validate_machine
+from .deployment import (
+    PreparationError, _write, check_destination, pinned_source, prepare,
+    prepare_rustdesk_secret, summary,
+)
+from .remote_support import choose as choose_remote_support
+from .software import SoftwareCatalog, choose_software, locked_nixpkgs, nix_json, show_package_changes
+from .tui import Section, choose_section
+
+
+SOURCE_LINE = re.compile(r'^([ \t]*inputs\.nix2office\.url\s*=\s*)("(?:[^"\\\n]|\\.)*")(\s*;)', re.M)
+EDITABLE = {
+    "apps": ("extra", "packages"),
+    "fonts": ("office_fallbacks", "microsoft_core"),
+    "remote_support": ("mode", "id_server", "relay_server", "public_key", "ip_whitelist", "direct_ip_access"),
+    "tools": ("comma",),
+}
 
 
 def run(command, **kwargs):
@@ -51,27 +68,259 @@ def transfer(system, ssh, password):
                 p.terminate(); p.wait()
 
 
-def edit(machine, catalog):
+def supports_packages(source):
+    # Test the exported machine adapter using synthetic TOML. Older adapters
+    # ignore apps.packages even if their nixpkgs can resolve the attribute.
+    return nix_json(["eval", "--impure", "--json", "--expr", f'''
+      let
+        project = builtins.getFlake {json.dumps(source)};
+        file = builtins.toFile "catalog-capability.toml" ''[apps]
+        packages = ["hello"]
+        '';
+        module = project.lib.machineModule file {{ lib = {{}}; }};
+      in (module.nix2office.apps.packages or []) == ["hello"]
+    '''])
+
+
+def toml_value(value):
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{key} = {toml_value(item)}" for key, item in value.items()) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(toml_value, value)) + "]"
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
+
+
+def render_machine(original, changes):
+    raw = tomllib.loads(original)
+    if not changes:
+        return original
+    # Keep untouched tables verbatim for assistant-generated TOML. Verify the
+    # result against the complete typed document, including absent fields.
+    updated = original
+    for section, fields in changes.items():
+        table = raw.setdefault(section, {})
+        table.update(fields)
+        if section == "apps" and fields.get("packages") == []:
+            # An absent empty setting also works with pre-catalog adapters.
+            del table["packages"]
+        pattern = rf"^\[{section}\][ \t]*(?:\#[^\n]*)?\n(.*?)(?=^\[|\Z)"
+        match = re.search(pattern, updated, flags=re.M | re.S)
+        if match is None:
+            assignments = "".join(f"{key} = {toml_value(value)}\n" for key, value in table.items())
+            updated += f"\n[{section}]\n{assignments}"
+            continue
+        body = match[1]
+        for key in fields:
+            line = rf"^[ \t]*{key}[ \t]*=[^#\n]*(#[^\n]*)?(?:\n|\Z)"
+            assignment = f"{key} = {toml_value(table[key])}" if key in table else ""
+            def replace(existing):
+                comment = existing[1] or ""
+                return "  ".join(filter(None, (assignment, comment))) + "\n" if assignment or comment else ""
+            body, count = re.subn(line, replace, body, count=1, flags=re.M)
+            if not count and assignment:
+                body = assignment + "\n" + body
+        start, end = match.span(1)
+        updated = updated[:start] + body + updated[end:]
+    try:
+        if tomllib.loads(updated) == raw:
+            return updated
+    except tomllib.TOMLDecodeError:
+        pass
+    # Valid hand-written TOML can use inline tables or dotted keys.
+    return "".join(f"{key} = {toml_value(value)}\n" for key, value in raw.items())
+
+
+def review(before, after, source, selected_source, catalog, lock_path, new_rustdesk_secret):
+    changes = {}
+    print("\nПромени за следващия build")
+    for section, fields in EDITABLE.items():
+        for key in fields:
+            old, new = before[section][key], after[section][key]
+            if old != new:
+                changes.setdefault(section, {})[key] = new
+                print(f"  {section}.{key}: {toml_value(old)} → {toml_value(new)}")
+    if selected_source != source:
+        print(f"  Nix2office pin: {source} → {selected_source}")
+    if new_rustdesk_secret:
+        print("  rustdesk.yaml: създаване на криптирана RustDesk парола")
+    if after["role"] != "thin" and after["apps"]["packages"]:
+        versions = catalog.check_packages(after["apps"]["packages"])
+        previous = before["apps"]["packages"]
+        for attr, version in versions.items():
+            if attr not in previous:
+                print(f"  Добавяне: {attr} {version}")
+        kept = [attr for attr in previous if attr in versions]
+        if selected_source != source and kept and lock_path.is_file():
+            try:
+                old_ref = locked_nixpkgs(json.loads(lock_path.read_text()), deployment=True)
+                old_versions = catalog.check_packages(kept, ref=old_ref, required=False)
+            except (ConfigError, OSError, ValueError):
+                print("  Предишните версии на запазените пакети не могат да се прочетат.")
+            else:
+                for attr, old_version in old_versions.items():
+                    if old_version != versions[attr]:
+                        print(f"  Обновяване: {attr} {old_version} → {versions[attr]}")
+    if not changes and selected_source == source:
+        print("  Няма промени в конфигурацията.")
+    return changes
+
+
+def edit(deployment, revision):
     import questionary as q
+
     def ask(prompt):
         result = prompt.ask()
         if result is None:
             raise KeyboardInterrupt
         return result
-    choose_software(machine, q, ask, catalog)
-    from .remote_support import choose
-    choose(machine, q, ask)
-    machine["tools"]["comma"] = ask(q.confirm("Comma с готов малък индекс (отделен фиксиран nixpkgs)?", default=machine["tools"]["comma"]))
-    for key,label in [('office_fallbacks','Carlito/Caladea'),('microsoft_core','Microsoft Core Fonts (unfree, собствен лиценз)')]:
-        machine['fonts'][key] = ask(q.confirm(label+'?', default=machine['fonts'][key]))
+
+    def helper_source():
+        return pinned_source(Path.cwd(), os.environ.get("NIX2OFFICE_SOURCE"))
+
+    machine_path = deployment / "machine.toml"
+    flake_path = deployment / "flake.nix"
+    original_machine = machine_path.read_text(encoding="utf-8")
+    try:
+        before = validate_machine(tomllib.loads(original_machine))
+    except tomllib.TOMLDecodeError:
+        raise ConfigError("Cannot read machine.toml (TOMLDecodeError); check its syntax.") from None
+    machine = deepcopy(before)
+    original_flake = flake_path.read_text(encoding="utf-8")
+    source_lines = list(SOURCE_LINE.finditer(original_flake))
+    if len(source_lines) != 1:
+        raise PreparationError("Не може да се разпознае pin-ът inputs.nix2office.url в deployment flake.")
+    source_line = source_lines[0]
+    try:
+        source = json.loads(source_line[2])
+    except json.JSONDecodeError:
+        raise PreparationError("Невалиден pin в deployment flake.") from None
+    if not source:
+        raise PreparationError("Липсва pin в deployment flake.")
+    source = pinned_source(Path.cwd(), source)
+    requested_source = pinned_source(Path.cwd(), f"github:cheirekov/nix2office/{revision}") if revision else None
+    selected_source = requested_source or source
+    capabilities = {}
+    default = "review"
+    status = ""
+
+    while True:
+        pin_label = "Текущ deployment pin"
+        if selected_source != source:
+            pin_label = "Ревизия от --revision" if requested_source else "Ревизия на помощника"
+        selected_apps = machine["apps"]["extra"] + machine["apps"]["packages"]
+        fallback_fonts = "да" if machine["fonts"]["office_fallbacks"] else "не"
+        microsoft_fonts = "да" if machine["fonts"]["microsoft_core"] else "не"
+        entries = [
+            Section("programs", "Програми", ", ".join(selected_apps) or "Търсене в каталога"),
+            Section("fonts", "Шрифтове", f"Carlito/Caladea · {fallback_fonts}   Microsoft Core · {microsoft_fonts}"),
+            Section("rustdesk", "RustDesk", machine["remote_support"]["mode"]),
+            Section("comma", "Временни приложения",
+                    "Comma · включено" if machine["tools"]["comma"] else "Comma · изключено"),
+            Section("update", "Обновяване", pin_label),
+            Section("review", "Преглед и build", "Прегледай промените и потвърди локалния build"),
+        ]
+        if machine["role"] == "thin":
+            entries = [entry for entry in entries if entry.key != "programs"]
+        section = choose_section("Поддръжка", status or machine["hostname"], entries, default=default)
+        if section is None:
+            raise KeyboardInterrupt
+        default = section
+        status = ""
+        draft = deepcopy(machine)
+        candidate = selected_source
+        try:
+            if section == "programs":
+                if candidate not in capabilities:
+                    capabilities[candidate] = supports_packages(candidate)
+                if not capabilities[candidate] and not requested_source:
+                    print("За търсене в nixpkgs е нужна ревизия с поддръжка на apps.packages.")
+                    if ask(q.confirm("Прегледай миграция към ревизията на помощника?", default=False)):
+                        target = helper_source()
+                        if target not in capabilities:
+                            capabilities[target] = supports_packages(target)
+                        if capabilities[target]:
+                            print(f"Nix2office pin: {candidate} → {target}")
+                            if ask(q.confirm("Избери този pin за build?", default=False)):
+                                candidate = target
+                        else:
+                            print("Ревизията на помощника не поддържа apps.packages.")
+                catalog = SoftwareCatalog(candidate) if capabilities[candidate] else None
+                choose_software(draft, q, ask, catalog)
+                if catalog is None and draft["apps"]["packages"]:
+                    draft["apps"]["packages"] = ask(q.checkbox(
+                        "Запази избраните пакети от nixpkgs (Space за премахване):",
+                        choices=[q.Choice(attr, value=attr, checked=True)
+                                 for attr in draft["apps"]["packages"]],
+                    ))
+                old_extra = machine["apps"]["extra"]
+                new_extra = draft["apps"]["extra"]
+                draft["apps"]["extra"] = ([app for app in old_extra if app in new_extra]
+                                          + [app for app in new_extra if app not in old_extra])
+            elif section == "fonts":
+                for key, label in (("office_fallbacks", "Carlito/Caladea"),
+                                   ("microsoft_core", "Microsoft Core Fonts (unfree, собствен лиценз)")):
+                    draft["fonts"][key] = ask(q.confirm(label + "?", default=draft["fonts"][key]))
+            elif section == "rustdesk":
+                choose_remote_support(draft, q, ask)
+            elif section == "comma":
+                draft["tools"]["comma"] = ask(q.confirm("Comma с готов малък индекс?", default=draft["tools"]["comma"]))
+            elif section == "update":
+                target = requested_source or helper_source()
+                if requested_source:
+                    status = f"Избран е pin от --revision · {target}"
+                else:
+                    candidate = ask(q.select("Ревизия за следващия build:", choices=[
+                        q.Choice(f"Запази deployment pin · {source}", value=source),
+                        q.Choice(f"Използвай ревизията на помощника · {target}", value=target),
+                    ], default=selected_source)) if target != source else source
+            elif section == "review":
+                if machine["role"] != "thin" and machine["apps"]["packages"]:
+                    if candidate not in capabilities:
+                        capabilities[candidate] = supports_packages(candidate)
+                    if not capabilities[candidate]:
+                        raise ConfigError("Избери ревизия с поддръжка на apps.packages от „Обновяване“.")
+                new_secret = (before["remote_support"]["mode"] != "unattended"
+                              and machine["remote_support"]["mode"] == "unattended"
+                              and not (deployment / "rustdesk.yaml").exists())
+                changes = review(before, machine, source, candidate, SoftwareCatalog(candidate),
+                                 deployment / "flake.lock", new_secret)
+                if ask(q.confirm("Потвърди промените и стартирай локалния build?", default=False)):
+                    break
+            machine = validate_machine(draft)
+            selected_source = candidate
+        except KeyboardInterrupt:
+            status = "Отказано. Избери раздел."
+        except (ConfigError, PreparationError) as error:
+            status = str(error)
+
+    check_destination(deployment, update=True)
+    try:
+        marker = json.loads((deployment / ".nix2office.json").read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        raise PreparationError("Invalid .nix2office.json deployment marker.") from None
+    if not isinstance(marker, dict) or marker.get("user") != machine["user"]["name"]:
+        raise PreparationError("Changing the login name needs a separate migration or a new deployment; keys/passwords were not changed.")
+    if (machine_path.read_text(encoding="utf-8") != original_machine
+            or flake_path.read_text(encoding="utf-8") != original_flake):
+        raise PreparationError("Deployment файловете са променени. Отвори отново прегледа.")
+    updated_machine = render_machine(original_machine, changes)
+    if new_secret:
+        prepare_rustdesk_secret(machine, deployment)
+    if updated_machine != original_machine:
+        _write(machine_path, updated_machine)
+    if selected_source != source:
+        start, end = source_line.span(2)
+        _write(flake_path, original_flake[:start] + json.dumps(selected_source) + original_flake[end:])
     return machine
 
 
 def main():
     p=argparse.ArgumentParser(description='Maintain an installed Nix2office machine: optional menus, local build, explicit remote activation. No partitioning or reinstall.')
     p.add_argument('--deployment',type=Path,default=Path('.deployment'))
-    p.add_argument('--edit',action='store_true',help='Choose additional applications, comma and fonts, preserving other settings/secrets')
-    p.add_argument('--revision',help='Public Nix2office Git revision (40 hex); default: this helper revision')
+    interface = p.add_mutually_exclusive_group()
+    interface.add_argument('--edit',action='store_true',help='Open maintenance dashboard with an explicit review before build')
+    interface.add_argument('--no-edit',action='store_true',help='Build directly, bypassing the interactive dashboard')
+    p.add_argument('--revision',help='Public Nix2office Git revision (40 hex); with --edit defaults to deployment pin, otherwise to helper revision')
     p.add_argument('--apply',action='store_true',help='After build, verify installed target and ask before activation')
     p.add_argument('--target',help='admin@HOST; needed with --apply')
     p.add_argument('--socket',type=Path,help='Reuse an existing authenticated SSH master')
@@ -84,16 +333,20 @@ def main():
         p.error('--revision must have 40 lowercase hexadecimal digits')
     try:
         d=a.deployment.expanduser().absolute()
-        machine=load_machine(d/'machine.toml')
-        source=pinned_source(Path.cwd(), 'github:cheirekov/nix2office/'+a.revision if a.revision else os.environ.get('NIX2OFFICE_SOURCE'))
-        catalog = SoftwareCatalog(source)
-        previous = list(machine['apps']['packages'])
-        if a.edit:
-            machine=edit(machine, catalog)
-        if machine['role'] != 'thin':
-            show_package_changes(catalog, d/'flake.lock', previous, machine['apps']['packages'])
-        prepare(machine,d,source,update=True,catalog=catalog)
-        summary(machine)
+        interactive = a.edit or (
+            not (a.no_edit or a.revision) and os.isatty(0) and os.isatty(1)
+        )
+        if interactive:
+            machine = edit(d, a.revision)
+        else:
+            machine = load_machine(d/'machine.toml')
+            source = pinned_source(Path.cwd(), 'github:cheirekov/nix2office/'+a.revision if a.revision else os.environ.get('NIX2OFFICE_SOURCE'))
+            catalog = SoftwareCatalog(source)
+            packages = machine['apps']['packages']
+            if machine['role'] != 'thin':
+                show_package_changes(catalog, d/'flake.lock', packages, packages)
+            prepare(machine, d, source, update=True, catalog=catalog)
+            summary(machine)
         result=d/'result-maintenance'
         run(['nix','build','--option','builders','','--out-link',str(result),
              f'{d}#nixosConfigurations.{machine["hostname"]}.config.system.build.toplevel'])
