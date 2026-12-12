@@ -1,6 +1,6 @@
 # Nix2office
 
-A lightweight NixOS 26.05 office desktop for users accustomed to Windows.
+A lightweight NixOS 26.11 office desktop for users accustomed to Windows.
 The default profile uses Bulgarian, XFCE/Xorg, a bottom taskbar and application
 menu, Firefox ESR, LibreOffice with a tabbed toolbar, PDF tools, network printing
 and scanning, and the Nextcloud desktop sync client.

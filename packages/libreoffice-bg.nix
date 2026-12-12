@@ -2,11 +2,11 @@
 let
   base = pkgs.libreoffice.unwrapped;
   # Keep translations and dictionaries exactly aligned with the cached office binary.
-  version = "26.2.7.3";
+  version = "26.8.3.1";
   installDirectory = "libreoffice${pkgs.lib.versions.majorMinor version}";
   langpack = pkgs.fetchurl {
     url = "https://downloadarchive.documentfoundation.org/libreoffice/old/${version}/deb/x86_64/LibreOffice_${version}_Linux_x86-64_deb_langpack_bg.tar.gz";
-    hash = "sha256-T2MpQxecwpabjFdVUI1ILYEmllJxDye5CTQ14wO0VKI=";
+    hash = "sha256-KcF929kbkgh05CJwfi7AxjM6NJ8h6HKBuIwCKdikYoU=";
   };
   localized =
     pkgs.runCommand "libreoffice-bg-${version}"

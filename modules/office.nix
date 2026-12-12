@@ -291,7 +291,6 @@ in
       "udev.log_level=3"
     ];
     boot.consoleLogLevel = lib.mkIf cfg.bootSplash.enable 3;
-    boot.initrd.verbose = lib.mkIf cfg.bootSplash.enable false;
     nix.settings.experimental-features = [
       "nix-command"
       "flakes"
@@ -545,18 +544,6 @@ in
         ]
       );
 
-    # Cyberus 26.05 backports GStreamer to 1.28.9 but keeps the standalone
-    # gst-vaapi at 1.26.11, which fails to compile against the 1.28 headers.
-    # Upstream retired standalone vaapi and the VA-API plugin now ships in
-    # gst-plugins-bad, so point gst-vaapi there. qtmultimedia (Nextcloud client)
-    # only propagates it as a runtime plugin, so this keeps VA-API working.
-    nixpkgs.overlays = [
-      (final: prev: {
-        gst_all_1 = prev.gst_all_1 // {
-          gst-vaapi = prev.gst_all_1.gst-plugins-bad;
-        };
-      })
-    ];
     environment.systemPackages =
       (with pkgs; [
         pavucontrol
