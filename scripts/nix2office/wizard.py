@@ -1,5 +1,7 @@
 """Interactive terminal menus; no system changes are made here."""
 import copy
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 
@@ -8,7 +10,7 @@ from .deployment import PreparationError, check_destination, summary
 from .ssh_keys import choose_public_key
 from .hardware import describe_inventory, eligible_disks, machine_hardware, probe
 from .software import SoftwareCatalog, choose_software
-from .tui import Section, choose_section
+from .tui import Section, TerminalMenus, choose_section
 
 
 class Cancelled(Exception):
@@ -45,13 +47,14 @@ def load_inventory(path):
 
 def wizard(args, source=None, *, sectioned=False, inventory=None):
     try:
-        import questionary as q
+        import questionary
     except ImportError:
         raise PreparationError("Interactive menus need questionary. Use nix run .#configure or nix develop.") from None
 
     from .draft import Menus
     dest = check_destination(args.output)
-    q = Menus(q, dest, getattr(args, 'draft_scope', None) or args.target or 'local')
+    terminal = TerminalMenus(questionary, "Първа инсталация" if sectioned else "Конфигурация")
+    q = Menus(terminal, dest, getattr(args, 'draft_scope', None) or args.target or 'local')
 
     def ask(question):
         answer = question.ask()
@@ -302,11 +305,17 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
     generated = access()
     m = validate_machine(m)
     print("\nПреглед преди подготовка:")
-    summary(m)
-    print(f"Локална директория: {dest}")
+    terminal.details = installation_report(m, dest)
     if not ask(q.confirm("Да подготвя частния flake и SOPS тайните? Дискът не се променя.", default=True)):
         raise Cancelled
     return m, dest, generated
+
+
+def installation_report(machine, dest):
+    report = StringIO()
+    with redirect_stdout(report):
+        summary(machine)
+    return report.getvalue() + f"\nЛокална директория: {dest}"
 
 
 def install_sections(machine, dest, menus, inventory, disks, choose_role, editors, ask, *, generate_passwords=False):
@@ -405,6 +414,8 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
         message = ""
         if page is None:
             raise Cancelled
+        menus.q.section = next(item.label for item in sections if item.key == page)
+        menus.q.details = ""
         if page == "review":
             if missing:
                 message = "Попълни " + ", ".join(missing)
@@ -414,8 +425,7 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
             except ConfigError as error:
                 message = str(error)
                 continue
-            summary(plan)
-            print(f"Локална директория: {dest}")
+            menus.q.details = installation_report(plan, dest)
             try:
                 prepare_build = ask(menus.q.confirm(
                     "Да запазя конфигурацията и да подготвя build? Изтриването се потвърждава отделно.",

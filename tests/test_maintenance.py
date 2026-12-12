@@ -118,6 +118,7 @@ class EditTests(unittest.TestCase):
         (self.deployment / ".nix2office.json").write_text('{"user":"office"}')
         (self.deployment / "secrets.yaml").write_text("TEST_ONLY")
         self.prompts = []
+        self.reports = []
         self.output = io.StringIO()
 
     def edit(self, sections, answers, *, packages=True, select=None, revision=None, rustdesk=None):
@@ -128,9 +129,12 @@ class EditTests(unittest.TestCase):
 
         def prompt(label, **kwargs):
             self.prompts.append((label, kwargs))
+            if terminal.details and terminal.section == "Преглед и build":
+                self.reports.append(terminal.details)
             return SimpleNamespace(ask=lambda: next(responses))
 
         q = SimpleNamespace(confirm=prompt, select=prompt, Choice=lambda label, **kw: (label, kw))
+        terminal = m.TerminalMenus(q, "Поддръжка")
         resolve = Path.resolve
 
         def resolve_result(path, *args, **kwargs):
@@ -144,7 +148,7 @@ class EditTests(unittest.TestCase):
                 draft["apps"]["packages"] = select
 
         with (
-            patch.dict(sys.modules, {"questionary": q}),
+            patch.object(m, "TerminalMenus", return_value=terminal),
             patch.dict(m.os.environ, {"NIX2OFFICE_SOURCE": HELPER}),
             patch.object(sys, "argv", args),
             patch.object(m, "choose_section", side_effect=sections) as self.dashboard,
@@ -167,8 +171,8 @@ class EditTests(unittest.TestCase):
         self.assertEqual(self.flake.read_bytes(), original_flake)
         result = self.machine.read_text(encoding="utf-8")
         self.assertEqual(result.replace('packages = ["mousepad"]\n', ""), MACHINE)
-        self.assertIn('apps.packages: [] → ["mousepad"]', self.output.getvalue())
-        self.assertNotIn("Nix2office pin:", self.output.getvalue())
+        self.assertIn('apps.packages: [] → ["mousepad"]', self.reports[0])
+        self.assertNotIn("Nix2office pin:", self.reports[0])
         self.build.assert_called_once()
 
     def test_legacy_pin_migration_is_optional(self):
@@ -184,7 +188,7 @@ class EditTests(unittest.TestCase):
                                    packages=False, select=["mousepad"]), 0)
         self.assertEqual(self.catalog_source, HELPER)
         self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(HELPER))
-        self.assertEqual(self.output.getvalue().count(f"Nix2office pin: {PIN} → {HELPER}"), 2)
+        self.assertIn(f"Nix2office pin: {PIN} → {HELPER}", self.reports[0])
         self.build.assert_called_once()
 
     def test_declined_review_then_dashboard_exit_writes_nothing(self):
@@ -200,7 +204,7 @@ class EditTests(unittest.TestCase):
         self.assertEqual(self.edit(["update", "review"], [HELPER, True]), 0)
         self.assertEqual(self.machine.read_text(encoding="utf-8"), MACHINE)
         self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(HELPER))
-        self.assertIn(f"Nix2office pin: {PIN} → {HELPER}", self.output.getvalue())
+        self.assertIn(f"Nix2office pin: {PIN} → {HELPER}", self.reports[0])
         self.capability.assert_not_called()
 
     def test_revision_and_fonts_diff(self):
@@ -210,8 +214,8 @@ class EditTests(unittest.TestCase):
         self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)
         self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(EXPLICIT))
         self.assertEqual((self.deployment / "secrets.yaml").read_text(), "TEST_ONLY")
-        self.assertIn("fonts.microsoft_core: false → true", self.output.getvalue())
-        self.assertNotIn("fonts.office_fallbacks:", self.output.getvalue())
+        self.assertIn("fonts.microsoft_core: false → true", self.reports[0])
+        self.assertNotIn("fonts.office_fallbacks:", self.reports[0])
         self.prepare_secret.assert_not_called()
 
     def test_cancelled_section_discards_partial_change(self):
@@ -219,7 +223,7 @@ class EditTests(unittest.TestCase):
         settings = tomllib.loads(MACHINE)
         settings["tools"] = {"comma": True}
         self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)
-        self.assertNotIn("fonts.", self.output.getvalue())
+        self.assertNotIn("fonts.", self.reports[0])
 
     def test_rustdesk_secret_is_reviewed_before_preparation(self):
         def enable(draft, q, ask):
@@ -229,8 +233,8 @@ class EditTests(unittest.TestCase):
             )
 
         self.assertEqual(self.edit(["rustdesk", "review", None], [False], rustdesk=enable), 130)
-        self.assertIn("rustdesk.yaml: създаване", self.output.getvalue())
-        self.assertIn('remote_support.mode: "off" → "unattended"', self.output.getvalue())
+        self.assertIn("rustdesk.yaml: създаване", self.reports[0])
+        self.assertIn('remote_support.mode: "off" → "unattended"', self.reports[0])
         self.prepare_secret.assert_not_called()
         self.assertEqual(self.machine.read_text(encoding="utf-8"), MACHINE)
 

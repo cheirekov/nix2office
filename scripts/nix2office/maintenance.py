@@ -1,7 +1,9 @@
 """Build and explicitly apply an existing private deployment. Never invokes disko."""
 import argparse
+from contextlib import redirect_stdout
 from copy import deepcopy
 import getpass
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -18,7 +20,7 @@ from .deployment import (
 )
 from .remote_support import choose as choose_remote_support
 from .software import SoftwareCatalog, choose_software, locked_nixpkgs, nix_json, show_package_changes
-from .tui import Section, choose_section
+from .tui import Section, TerminalMenus, choose_section
 
 
 SOURCE_LINE = re.compile(r'^([ \t]*inputs\.nix2office\.url\s*=\s*)("(?:[^"\\\n]|\\.)*")(\s*;)', re.M)
@@ -166,7 +168,9 @@ def review(before, after, source, selected_source, catalog, lock_path, new_rustd
 
 
 def edit(deployment, revision):
-    import questionary as q
+    import questionary
+
+    q = TerminalMenus(questionary, "Поддръжка")
 
     def ask(prompt):
         result = prompt.ask()
@@ -226,6 +230,8 @@ def edit(deployment, revision):
             raise KeyboardInterrupt
         default = section
         status = ""
+        q.section = next(entry.label for entry in entries if entry.key == section)
+        q.details = ""
         draft = deepcopy(machine)
         candidate = selected_source
         try:
@@ -233,17 +239,17 @@ def edit(deployment, revision):
                 if candidate not in capabilities:
                     capabilities[candidate] = supports_packages(candidate)
                 if not capabilities[candidate] and not requested_source:
-                    print("За търсене в nixpkgs е нужна ревизия с поддръжка на apps.packages.")
+                    q.notice("За търсене в nixpkgs е нужна ревизия с поддръжка на apps.packages.")
                     if ask(q.confirm("Прегледай миграция към ревизията на помощника?", default=False)):
                         target = helper_source()
                         if target not in capabilities:
                             capabilities[target] = supports_packages(target)
                         if capabilities[target]:
-                            print(f"Nix2office pin: {candidate} → {target}")
+                            q.notice(f"Nix2office pin: {candidate} → {target}")
                             if ask(q.confirm("Избери този pin за build?", default=False)):
                                 candidate = target
                         else:
-                            print("Ревизията на помощника не поддържа apps.packages.")
+                            status = "Ревизията на помощника не поддържа apps.packages."
                 catalog = SoftwareCatalog(candidate) if capabilities[candidate] else None
                 choose_software(draft, q, ask, catalog)
                 if catalog is None and draft["apps"]["packages"]:
@@ -282,8 +288,11 @@ def edit(deployment, revision):
                 new_secret = (before["remote_support"]["mode"] != "unattended"
                               and machine["remote_support"]["mode"] == "unattended"
                               and not (deployment / "rustdesk.yaml").exists())
-                changes = review(before, machine, source, candidate, SoftwareCatalog(candidate),
-                                 deployment / "flake.lock", new_secret)
+                report = StringIO()
+                with redirect_stdout(report):
+                    changes = review(before, machine, source, candidate, SoftwareCatalog(candidate),
+                                     deployment / "flake.lock", new_secret)
+                q.details = report.getvalue()
                 if ask(q.confirm("Потвърди промените и стартирай локалния build?", default=False)):
                     break
             machine = validate_machine(draft)

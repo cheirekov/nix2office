@@ -12,6 +12,7 @@ from .draft import directory, load, save
 from .config import ConfigError, load_machine
 from .deployment import PreparationError, check_destination, pinned_source, prepare
 from .hardware import probe
+from .tui import TerminalMenus
 from .wizard import Cancelled, wizard
 
 
@@ -33,7 +34,9 @@ def recovery_command(host, dest, resume=False):
 
 
 def install(args):
-    import questionary as q
+    import questionary
+
+    q = TerminalMenus(questionary, "Първа инсталация")
     def ask(question):
         value = question.ask()
         if value is None:
@@ -82,10 +85,11 @@ def install(args):
         known.write_text(lines[0] + "\n")
         known.chmod(0o600)
         fp = subprocess.check_output(["ssh-keygen", "-lf", str(known)], text=True).strip()
-        print("На rescue конзолата: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub")
-        print("Получен през мрежата ключ: " + fp)
+        q.details = ("На rescue конзолата: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\n"
+                     "Получен през мрежата ключ: " + fp)
         if not ask(q.confirm("Отпечатъкът съвпада ли с този на конзолата?", default=False)):
             raise Cancelled
+        q.details = ""
         socket = private / "ssh.sock"
         config = private / "ssh_config"
         config.write_text(f'''Host rescue
@@ -140,7 +144,7 @@ def install(args):
                 print("За по-късна инсталация: " + recovery_command(host, dest, resume=args.resume))
                 return 0
             action = "Продължаване БЕЗ форматиране" if args.resume else "ИЗТРИВАНЕ НА ЦЕЛИЯ ДИСК"
-            print(f"{action}: {disk} на {host} → {hostname}")
+            q.details = f"{action}: {disk} на {host} → {hostname}"
             if ask(q.text("За потвърждение въведи целия /dev/disk/by-id/... път:")) != disk:
                 raise Cancelled
             reboot = ask(q.confirm("Рестарт след успешна инсталация?", default=True))

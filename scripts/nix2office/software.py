@@ -168,6 +168,7 @@ def choose_software(machine, q, ask, catalog):
         ]))
     # Free-text searches are transient; only the chosen attributes belong in a draft.
     search_ui = getattr(q, "q", q)
+    notice = getattr(search_ui, "notice", print)
     while ask(search_ui.confirm("Търси допълнителна програма в nixpkgs?", default=False)):
         query = ask(search_ui.text("Име на пакет или задача (напр. mousepad, електронна поща):")).strip()
         if not query:
@@ -175,10 +176,10 @@ def choose_software(machine, q, ask, catalog):
         try:
             found = catalog.search(query)
         except ConfigError as error:
-            print(error)
+            notice(str(error))
             break
         if not found:
-            print("Няма съвпадения. Пробвай с по-кратко име на пакет.")
+            notice("Няма съвпадения. Пробвай с по-кратко име на пакет.")
             continue
         chosen = ask(search_ui.select("Избери резултат:", choices=[
             search_ui.Choice(label, value=(attr, group), disabled="използвай съответното меню" if group == "managed" else None)
@@ -187,10 +188,10 @@ def choose_software(machine, q, ask, catalog):
         if chosen:
             attr, group = chosen
             if attr in apps[group]:
-                print(f"{attr} вече е избран.")
+                notice(f"{attr} вече е избран.")
             else:
                 apps[group].append(attr)
                 if hasattr(q, "remember"):
                     question = package_step if group == "packages" else "Допълнителни програми (Space за избор; може без отметки):"
                     q.remember(question, apps[group])
-                print(f"Добавено: {attr}")
+                notice(f"Добавено: {attr}")
