@@ -32,6 +32,70 @@ class FakeQ:
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_sectioned_office_requires_access_and_skips_optional_questions(self):
+        from types import SimpleNamespace
+        from nix2office.hardware import parse_probe
+        from nix2office.wizard import wizard
+        from tests.test_assistant import inventory_text
+
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / ".deployment"
+            args = SimpleNamespace(output=dest, target="rescue", hardware_json=None,
+                                   generate_passwords=False)
+            inventory = parse_probe(inventory_text())
+            q = FakeQ()
+            q.overrides = {
+                "Да включа SSH за admin само с публичен ключ?": [False],
+                "SSH ще е изключен. Продължавам без отдалечен SSH достъп?": [True],
+                "Да запазя конфигурацията и да подготвя build? Изтриването се потвърждава отделно.": [True],
+            }
+            with patch.dict("sys.modules", questionary=q), contextlib.redirect_stdout(io.StringIO()), \
+                 patch("nix2office.wizard.choose_section", side_effect=["review", "access", "review"]) as navigate:
+                machine, _, _ = wizard(args, sectioned=True, inventory=inventory)
+            self.assertEqual(machine["apps"]["browser"], "firefox-esr")
+            self.assertEqual(machine["apps"]["packages"], [])
+            self.assertIn("администраторски достъп", navigate.call_args_list[1].args[1])
+            self.assertNotIn("connections", [s.key for s in navigate.call_args.args[2]])
+            prompts = dict(q.prompts)
+            self.assertNotIn("Браузър по подразбиране:", prompts)
+            self.assertNotIn("Microsoft Core Fonts — Times New Roman, Arial и др. (unfree, със собствен лиценз)?", prompts)
+            self.assertFalse(dest.exists())
+
+    def test_sectioned_thin_uses_draft_and_requires_connection(self):
+        from types import SimpleNamespace
+        from nix2office.hardware import parse_probe
+        from nix2office.wizard import Cancelled, wizard
+        from tests.test_assistant import inventory_text
+
+        with tempfile.TemporaryDirectory() as directory:
+            args = SimpleNamespace(output=Path(directory) / ".deployment", target="rescue",
+                                   hardware_json=None, generate_passwords=False)
+            inventory = parse_probe(inventory_text())
+            q = FakeQ()
+            q.overrides = {
+                "Роля на машината:": ["thin"],
+                "Връзки на киоска (Space избира, Enter продължава):": [["https"]],
+                "HTTPS 1 · Име на портала (латиница):": ["cloud"],
+                "HTTPS 1 · Адрес на портала (https://…):": ["https://workspace.example.org/"],
+                "Да включа SSH за admin само с публичен ключ?": [False],
+                "SSH ще е изключен. Продължавам без отдалечен SSH достъп?": [True],
+            }
+            with patch.dict("sys.modules", questionary=q), contextlib.redirect_stdout(io.StringIO()), \
+                 patch("nix2office.wizard.choose_section", side_effect=["access", "review", "connections", None]) as navigate:
+                with self.assertRaises(Cancelled):
+                    wizard(args, sectioned=True, inventory=inventory)
+            self.assertIn("отдалечена връзка", navigate.call_args_list[2].args[1])
+            self.assertNotIn("programs", [s.key for s in navigate.call_args.args[2]])
+
+            resumed = FakeQ()
+            resumed.overrides["Да запазя конфигурацията и да подготвя build? Изтриването се потвърждава отделно."] = [True]
+            with patch.dict("sys.modules", questionary=resumed), contextlib.redirect_stdout(io.StringIO()), \
+                 patch("nix2office.wizard.choose_section", return_value="review"):
+                machine, _, _ = wizard(args, sectioned=True, inventory=inventory)
+            self.assertEqual(machine["role"], "thin")
+            self.assertEqual(machine["thin_client"]["portals"], [{"name": "cloud", "url": "https://workspace.example.org/"}])
+            self.assertNotIn("Да включа SSH за admin само с публичен ключ?", dict(resumed.prompts))
+
     def test_hybrid_uefi_requires_first_rdp_profile_without_efi_cleanup(self):
         from types import SimpleNamespace
         from nix2office.hardware import parse_probe
