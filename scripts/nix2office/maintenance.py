@@ -20,7 +20,7 @@ from .deployment import (
 )
 from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
 from .remote_support import choose as choose_remote_support
-from .revisions import Revision, pick_explicit_revision, revision_report
+from .revisions import Revision, UpdateCheck, checked_update, pick_explicit_revision, revision_report
 from .software import SoftwareCatalog, choose_software, package_delta, show_package_changes, supports_packages
 from .thin_client import edit_connections
 from .tui import Section, TerminalMenus, choose_section
@@ -221,17 +221,28 @@ def edit(deployment, revision):
     source = pinned_source(Path.cwd(), source)
     requested_source = pinned_source(Path.cwd(), f"github:cheirekov/nix2office/{revision}") if revision else None
     selected_source = requested_source or source
+    update = (UpdateCheck("Избрана е точна ревизия от командата.")
+              if requested_source else checked_update(source))
     capabilities = {}
     default = "overview"
-    status = ""
+    status = update.message
 
     while True:
-        pin_label = "Текущ deployment pin"
+        pin_label = "Текуща ревизия на deployment-а"
         if selected_source != source:
-            pin_label = "Ревизия от --revision" if requested_source else "Ревизия на помощника"
+            pin_label = ("Последна проверена ревизия" if selected_source == update.source
+                         else "Избрана ревизия")
+        offers = []
+        if update.source and selected_source != update.source:
+            offers.append(Section("update_only", "Обнови системата и пакетите",
+                                  "Избери проверената ревизия и прегледай версиите.\n" + update.message))
+            if machine["role"] != "thin":
+                offers.append(Section("update_apps", "Обнови и редактирай програми",
+                                      "Отвори каталога на проверената ревизия.\n" + update.message))
         selected_apps = machine["apps"]["extra"] + machine["apps"]["packages"]
         entries = [
             Section("overview", "Обобщение", f'{machine["hostname"]} · {machine["role"]} · {pin_label}'),
+            *offers,
             Section("desktop", "Работна среда", f'US + BG · {machine["keyboard"]["bulgarian"]}'),
             Section("programs", "Приложения", f'{machine["apps"]["browser"]} · {machine["apps"]["office"]}'
                     + (f'\nДопълнителни · {", ".join(selected_apps)}' if selected_apps else "")),
@@ -245,7 +256,7 @@ def edit(deployment, revision):
             *([Section("comma", "Временни приложения",
                        "Comma · включено" if machine["tools"]["comma"] else "Comma · изключено")]
               if machine["role"] != "thin" else []),
-            Section("update", "Обновяване", pin_label),
+            Section("update", "Обновяване", f"{pin_label}\n{update.message}"),
             Section("review", "Преглед и build", "Прегледай промените и потвърди локалния build"),
         ]
         if machine["role"] == "thin":
@@ -267,8 +278,8 @@ def edit(deployment, revision):
                     capabilities[candidate] = supports_packages(candidate)
                 if not capabilities[candidate] and not requested_source:
                     q.notice("За търсене в nixpkgs е нужна ревизия с поддръжка на apps.packages.")
-                    if ask(q.confirm("Прегледай миграция към ревизията на помощника?", default=False)):
-                        target = helper_source()
+                    if ask(q.confirm("Прегледай миграция към ревизия с каталог?", default=False)):
+                        target = update.source or helper_source()
                         if target not in capabilities:
                             capabilities[target] = supports_packages(target)
                         if capabilities[target]:
@@ -286,8 +297,17 @@ def edit(deployment, revision):
             if section == "overview":
                 q.details = revision_report(Revision(candidate), draft)
                 q.confirm("Към настройките", default=True).ask()
-            elif section == "programs":
+            elif section in ("programs", "update_apps"):
+                if section == "update_apps":
+                    candidate = update.source
+                    default = "programs"
                 edit_applications(draft, q, catalog_editor)
+                if section == "update_apps":
+                    status = "Избрана е проверената ревизия. F10 отваря общия преглед."
+            elif section == "update_only":
+                candidate = update.source
+                default = "review"
+                status = "Избрана е проверената ревизия. Отвори прегледа, за да видиш версиите."
             elif section == "files":
                 edit_files(draft, q)
             elif section == "desktop":
@@ -301,7 +321,7 @@ def edit(deployment, revision):
             elif section == "comma":
                 draft["tools"]["comma"] = ask(q.confirm("Comma с готов малък индекс?", default=draft["tools"]["comma"]))
             elif section == "update":
-                target = requested_source or helper_source()
+                target = requested_source or update.source or helper_source()
                 preview = target if candidate == source else candidate
                 q.details = revision_report(Revision(preview), draft, previous=Revision(source), before=before)
                 if requested_source:
@@ -311,7 +331,8 @@ def edit(deployment, revision):
                         q.Choice(f"Запази deployment pin · {source}", value=source),
                     ]
                     if target != source:
-                        choices.append(q.Choice(f"Използвай ревизията на помощника · {target}", value=target))
+                        label = "Проверена ревизия от main" if update.source else "Ревизия на стартирания помощник"
+                        choices.append(q.Choice(f"{label} · {target}", value=target))
                     if candidate not in (source, target):
                         choices.append(q.Choice(f"Запази избраната ревизия · {candidate}", value=candidate))
                     choices.append(q.Choice("Въведи точна Git ревизия", value="custom"))

@@ -1,15 +1,73 @@
 """Identify the pinned base and compare selected application versions."""
 import json
 import re
+from dataclasses import dataclass
 from functools import cached_property
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
 
 from .config import ConfigError
 from .software import locked_nixpkgs, nix_json
 
 
+PROJECT_API = "https://api.github.com/repos/cheirekov/nix2office"
+SHA = re.compile(r"[a-f0-9]{40}")
+
+
+@dataclass(frozen=True)
+class UpdateCheck:
+    message: str
+    source: str | None = None
+
+
+def _github_json(path):
+    request = Request(PROJECT_API + path, headers={"Accept": "application/vnd.github+json",
+                                                   "User-Agent": "nix2office-maintain"})
+    with urlopen(request, timeout=4) as response:
+        return json.load(response)
+
+
+def _dated_sha(sha, timestamp):
+    match = re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", timestamp)
+    return f"{sha[:12]} ({match[0]})" if match else sha[:12]
+
+
+def checked_update(source):
+    """Offer only a tested main commit proved to be ahead of the deployment."""
+    parsed = urlsplit(source)
+    if source.startswith("github:cheirekov/nix2office/"):
+        current = parsed.path.rsplit("/", 1)[-1]
+    elif parsed.scheme.startswith("git+"):
+        current = parse_qs(parsed.query).get("rev", [""])[0]
+    else:
+        current = ""
+    if not SHA.fullmatch(current):
+        return UpdateCheck("Автоматичното сравнение е налично за ревизии от Nix2office.")
+    try:
+        runs = _github_json("/actions/workflows/checks.yml/runs?branch=main&event=push&status=success&per_page=1")
+        if not runs["workflow_runs"]:
+            return UpdateCheck("Няма публикувана успешна проверка на main.")
+        run = runs["workflow_runs"][0]
+        latest = run["head_sha"]
+        if (not SHA.fullmatch(latest) or run["head_branch"] != "main" or run["event"] != "push"
+                or run["status"] != "completed" or run["conclusion"] != "success"):
+            return UpdateCheck("Резултатът от CI не отговаря на условията за обновяване.")
+        if latest == current:
+            return UpdateCheck(f"Използваш последната проверена ревизия · {current[:12]}")
+        comparison = _github_json(f"/compare/{current}...{latest}?per_page=1")
+        if comparison["status"] != "ahead":
+            return UpdateCheck("Последната проверена ревизия не е пряко обновяване за този deployment.")
+        current_date = comparison.get("base_commit", {}).get("commit", {}).get("committer", {}).get("date", "")
+        latest_date = run.get("head_commit", {}).get("timestamp", "")
+        return UpdateCheck(f"Проверено обновяване · {_dated_sha(current, current_date)} → "
+                           f"{_dated_sha(latest, latest_date)}", public_revision(latest))
+    except (OSError, ValueError, KeyError, TypeError):
+        return UpdateCheck("Проверката за обновяване е недостъпна. Можеш да продължиш с текущата ревизия.")
+
+
 def public_revision(value):
     rev = value.strip()
-    if not re.fullmatch(r"[a-f0-9]{40}", rev):
+    if not SHA.fullmatch(rev):
         raise ConfigError("Въведи целия Git идентификатор от 40 малки шестнадесетични знака.")
     return f"github:cheirekov/nix2office/{rev}"
 

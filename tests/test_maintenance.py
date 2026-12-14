@@ -139,7 +139,7 @@ class EditTests(unittest.TestCase):
         self.output = io.StringIO()
 
     def edit(self, sections, answers, *, packages=True, select=None, revision=None, rustdesk=None,
-             app_fields=("catalog", None)):
+             app_fields=("catalog", None), checked=None):
         args = ["maintain", "--edit", "--deployment", str(self.deployment)]
         if revision:
             args += ["--revision", revision]
@@ -171,6 +171,7 @@ class EditTests(unittest.TestCase):
             patch.dict(m.os.environ, {"NIX2OFFICE_SOURCE": HELPER}),
             patch.object(sys, "argv", args),
             patch.object(m, "choose_section", side_effect=sections) as self.dashboard,
+            patch.object(m, "checked_update", return_value=m.UpdateCheck("example update", checked)),
             patch("nix2office.editors.choose_section", side_effect=app_fields),
             patch.object(m, "revision_report", return_value="example versions"),
             patch.object(m, "supports_packages", side_effect=lambda pin: pin != PIN or packages) as self.capability,
@@ -228,6 +229,30 @@ class EditTests(unittest.TestCase):
         self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(HELPER))
         self.assertIn(f"Nix2office pin: {PIN} → {HELPER}", self.reports[0])
         self.capability.assert_not_called()
+
+    def test_checked_update_with_apps_uses_same_revision_for_catalog_and_build(self):
+        self.assertEqual(self.edit(["update_apps", "review"], [True], select=["mousepad"],
+                                   checked=HELPER), 0)
+        first_menu = self.dashboard.call_args_list[0].args[2]
+        self.assertIn("update_apps", [entry.key for entry in first_menu])
+        self.assertEqual(self.catalog_source, HELPER)
+        self.assertIn("+ Добавяне: mousepad", self.reports[0])
+        self.assertIn(f"Nix2office pin: {PIN} → {HELPER}", self.reports[0])
+        self.assertIn(HELPER, self.flake.read_text())
+        self.build.assert_called_once()
+
+    def test_checked_update_only_leaves_apps_and_secrets_untouched(self):
+        self.assertEqual(self.edit(["update_only", "review"], [True], checked=HELPER), 0)
+        self.software.assert_not_called()
+        self.assertEqual(self.machine.read_text(), MACHINE)
+        self.assertEqual((self.deployment / "secrets.yaml").read_text(), "TEST_ONLY")
+        self.assertIn(HELPER, self.flake.read_text())
+
+    def test_update_proposal_can_be_ignored(self):
+        self.assertEqual(self.edit(["programs", "review"], [True], select=["mousepad"],
+                                   checked=HELPER), 0)
+        self.assertEqual(self.catalog_source, PIN)
+        self.assertIn(PIN, self.flake.read_text())
 
     def test_revision_and_fonts_diff(self):
         self.assertEqual(self.edit(["programs", "review"], [True, True], revision="c" * 40,
