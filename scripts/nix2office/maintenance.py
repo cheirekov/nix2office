@@ -19,7 +19,7 @@ from .deployment import (
     prepare_rustdesk_secret, summary,
 )
 from .remote_support import choose as choose_remote_support
-from .software import SoftwareCatalog, choose_software, locked_nixpkgs, nix_json, show_package_changes
+from .software import SoftwareCatalog, choose_software, nix_json, show_package_changes
 from .tui import Section, TerminalMenus, choose_section
 
 
@@ -145,23 +145,14 @@ def review(before, after, source, selected_source, catalog, lock_path, new_rustd
         print(f"  Nix2office pin: {source} → {selected_source}")
     if new_rustdesk_secret:
         print("  rustdesk.yaml: създаване на криптирана RustDesk парола")
-    if after["role"] != "thin" and after["apps"]["packages"]:
-        versions = catalog.check_packages(after["apps"]["packages"])
-        previous = before["apps"]["packages"]
-        for attr, version in versions.items():
-            if attr not in previous:
-                print(f"  Добавяне: {attr} {version}")
-        kept = [attr for attr in previous if attr in versions]
-        if selected_source != source and kept and lock_path.is_file():
-            try:
-                old_ref = locked_nixpkgs(json.loads(lock_path.read_text()), deployment=True)
-                old_versions = catalog.check_packages(kept, ref=old_ref, required=False)
-            except (ConfigError, OSError, ValueError):
-                print("  Предишните версии на запазените пакети не могат да се прочетат.")
-            else:
-                for attr, old_version in old_versions.items():
-                    if old_version != versions[attr]:
-                        print(f"  Обновяване: {attr} {old_version} → {versions[attr]}")
+    if after["role"] != "thin":
+        for attr in before["apps"]["extra"]:
+            if attr not in after["apps"]["extra"]:
+                print(f"  Премахване на подбрана програма: {attr}")
+        for attr in after["apps"]["extra"]:
+            if attr not in before["apps"]["extra"]:
+                print(f"  Добавяне на подбрана програма: {attr}")
+        show_package_changes(catalog, lock_path, before["apps"]["packages"], after["apps"]["packages"])
     if not changes and selected_source == source:
         print("  Няма промени в конфигурацията.")
     return changes
@@ -251,17 +242,8 @@ def edit(deployment, revision):
                         else:
                             status = "Ревизията на помощника не поддържа apps.packages."
                 catalog = SoftwareCatalog(candidate) if capabilities[candidate] else None
-                choose_software(draft, q, ask, catalog)
-                if catalog is None and draft["apps"]["packages"]:
-                    draft["apps"]["packages"] = ask(q.checkbox(
-                        "Запази избраните пакети от nixpkgs (Space за премахване):",
-                        choices=[q.Choice(attr, value=attr, checked=True)
-                                 for attr in draft["apps"]["packages"]],
-                    ))
-                old_extra = machine["apps"]["extra"]
-                new_extra = draft["apps"]["extra"]
-                draft["apps"]["extra"] = ([app for app in old_extra if app in new_extra]
-                                          + [app for app in new_extra if app not in old_extra])
+                if not choose_software(draft, q, catalog):
+                    continue
             elif section == "fonts":
                 for key, label in (("office_fallbacks", "Carlito/Caladea"),
                                    ("microsoft_core", "Microsoft Core Fonts (unfree, собствен лиценз)")):

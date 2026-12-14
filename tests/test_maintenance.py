@@ -142,10 +142,11 @@ class EditTests(unittest.TestCase):
                 return Path(SYSTEM)
             return resolve(path, *args, **kwargs)
 
-        def program_selection(draft, q, ask, catalog):
+        def program_selection(draft, q, catalog):
             self.catalog_source = catalog.source if catalog else None
             if select is not None:
                 draft["apps"]["packages"] = select
+            return True
 
         with (
             patch.object(m, "TerminalMenus", return_value=terminal),

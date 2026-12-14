@@ -164,9 +164,11 @@
             nix
           ];
           text = ''
-            export NIX2OFFICE_SOURCE=${
-              nixpkgs.lib.escapeShellArg (if self ? rev then "github:cheirekov/nix2office/${self.rev}" else "")
-            }
+            if [ -z "''${NIX2OFFICE_SOURCE:-}" ]; then
+              export NIX2OFFICE_SOURCE=${
+                nixpkgs.lib.escapeShellArg (if self ? rev then "github:cheirekov/nix2office/${self.rev}" else "")
+              }
+            fi
             exec ${python}/bin/python ${./scripts}/configure.py "$@"
           '';
         };
@@ -188,9 +190,11 @@
             pkgs.coreutils
           ];
           text = ''
-            export NIX2OFFICE_SOURCE=${
-              nixpkgs.lib.escapeShellArg (if self ? rev then "github:cheirekov/nix2office/${self.rev}" else "")
-            }
+            if [ -z "''${NIX2OFFICE_SOURCE:-}" ]; then
+              export NIX2OFFICE_SOURCE=${
+                nixpkgs.lib.escapeShellArg (if self ? rev then "github:cheirekov/nix2office/${self.rev}" else "")
+              }
+            fi
             exec ${python}/bin/python ${./scripts}/maintain.py "$@"
           '';
         };

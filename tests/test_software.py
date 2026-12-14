@@ -61,19 +61,34 @@ class SoftwareTests(unittest.TestCase):
         machine["role"] = "hybrid"
         machine["apps"]["extra"] = ["vlc"]
         q = FakeQ()
+        q.details = ""
         q.overrides = {
-            "Търси допълнителна програма в nixpkgs?": [True, False],
-            "Име на пакет или задача (напр. mousepad, електронна поща):": ["mousepad"],
-            "Избери резултат:": [("mousepad", "packages")],
+            "Име на пакет или задача": ["mousepad"],
+            "Отбележи пакетите, които да останат в избора": [[("mousepad", "packages"), ("remmina", "extra")]],
         }
-        with patch.object(catalog, "search", return_value=[("mousepad", "Mousepad", "packages")]), \
-             contextlib.redirect_stdout(io.StringIO()):
-            choose_software(machine, q, lambda prompt: prompt.ask(), catalog)
+        results = [("mousepad", "Mousepad", "packages"), ("remmina", "Remmina", "extra")]
+        with patch.object(catalog, "search", return_value=results), \
+             patch("nix2office.software.choose_section", side_effect=["search", "done"]):
+            self.assertTrue(choose_software(machine, q, catalog))
         self.assertEqual(machine["apps"]["packages"], ["mousepad"])
-        q.overrides["Запази избраните пакети от nixpkgs (Space за премахване):"] = [[]]
-        choose_software(machine, q, lambda prompt: prompt.ask(), catalog)
+        self.assertEqual(machine["apps"]["extra"], ["vlc", "remmina"])
+        q.overrides["Махни отметката за премахване"] = [[("vlc", "extra")], [("vlc", "extra")]]
+        with patch("nix2office.software.choose_section", side_effect=["selected", None]):
+            self.assertFalse(choose_software(machine, q, catalog))
+        self.assertEqual(machine["apps"]["packages"], ["mousepad"])
+        with patch("nix2office.software.choose_section", side_effect=["selected", "done"]):
+            self.assertTrue(choose_software(machine, q, catalog))
         self.assertEqual(machine["apps"]["packages"], [])
         self.assertEqual(machine["apps"]["extra"], ["vlc"])
+
+    def test_cyberus_pin_is_addressable_by_its_locked_archive_hash(self):
+        lock = deployment_lock("a" * 40)
+        url = f"https://channels.cyberus-linux.com/permanent/ctrlos-{'a' * 40}.tar.xz"
+        lock["nodes"]["system"]["locked"] = {
+            "type": "tarball", "url": url, "narHash": "sha256-" + "A" * 43 + "=",
+        }
+        self.assertEqual(locked_nixpkgs(lock, deployment=True),
+                         f"tarball+{url}?narHash=sha256-{'A' * 43}%3D")
 
     def test_update_compares_system_pins_and_names_unavailable_package(self):
         catalog = SoftwareCatalog("example")

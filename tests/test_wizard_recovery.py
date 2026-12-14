@@ -61,6 +61,36 @@ class RecoveryTests(unittest.TestCase):
             self.assertNotIn("Microsoft Core Fonts — Times New Roman, Arial и др. (unfree, със собствен лиценз)?", prompts)
             self.assertFalse(dest.exists())
 
+    def test_sectioned_install_reviews_added_package_and_build_pin(self):
+        from types import SimpleNamespace
+        from nix2office.hardware import parse_probe
+        from nix2office.wizard import installation_report, wizard
+        from tests.test_assistant import inventory_text
+
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory) / ".deployment"
+            args = SimpleNamespace(output=dest, target="rescue", hardware_json=None,
+                                   generate_passwords=False)
+            source = "github:cheirekov/nix2office/" + "a" * 40
+            q = FakeQ()
+            q.overrides = {
+                "Да включа SSH за admin само с публичен ключ?": [False],
+                "SSH ще е изключен. Продължавам без отдалечен SSH достъп?": [True],
+                "Име на пакет или задача": ["mousepad"],
+                "Отбележи пакетите, които да останат в избора": [[("mousepad", "packages")]],
+                "Да запазя конфигурацията и да подготвя build? Изтриването се потвърждава отделно.": [True],
+            }
+            with patch.dict("sys.modules", questionary=q), contextlib.redirect_stdout(io.StringIO()), \
+                 patch("nix2office.wizard.choose_section", side_effect=["access", "extras", "review"]), \
+                 patch("nix2office.software.choose_section", side_effect=["search", "done"]), \
+                 patch("nix2office.software.SoftwareCatalog.search",
+                       return_value=[("mousepad", "Mousepad", "packages")]):
+                machine, _, _ = wizard(args, source=source, sectioned=True,
+                                       inventory=parse_probe(inventory_text()))
+            self.assertEqual(machine["apps"]["packages"], ["mousepad"])
+            self.assertIn(source, installation_report(machine, dest, source))
+            self.assertFalse(dest.exists())
+
     def test_sectioned_thin_uses_draft_and_requires_connection(self):
         from types import SimpleNamespace
         from nix2office.hardware import parse_probe

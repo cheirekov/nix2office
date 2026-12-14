@@ -3,8 +3,10 @@ from functools import cached_property
 import json
 import re
 import subprocess
+from urllib.parse import urlencode
 
 from .config import CATALOG, PACKAGE_ATTR, ConfigError, managed_app_route
+from .tui import Section, choose_section
 
 
 NIX = ["nix", "--option", "builders", ""]
@@ -40,12 +42,17 @@ def locked_nixpkgs(lock, *, deployment=False):
     try:
         node = input_node(lock, lock["root"], "nix2office") if deployment else lock["root"]
         record = lock["nodes"][input_node(lock, node, "nixpkgs")]["locked"]
-        owner, repo, rev = (record[k] for k in ("owner", "repo", "rev"))
-        if record["type"] == "github" and all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in (owner, repo)) and re.fullmatch(r"[0-9a-f]{40}", rev):
-            return f"github:{owner}/{repo}/{rev}"
+        if record["type"] == "github":
+            owner, repo, rev = (record[k] for k in ("owner", "repo", "rev"))
+            if all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in (owner, repo)) and re.fullmatch(r"[0-9a-f]{40}", rev):
+                return f"github:{owner}/{repo}/{rev}"
+        if record["type"] == "tarball":
+            url, nar_hash = record["url"], record["narHash"]
+            if re.fullmatch(r"https://channels\.cyberus-linux\.com/permanent/ctrlos-[0-9a-f]{40}\.tar\.xz", url) and re.fullmatch(r"sha256-[A-Za-z0-9+/]{43}=", nar_hash):
+                return f"tarball+{url}?{urlencode({'narHash': nar_hash})}"
     except (KeyError, TypeError):
         pass
-    raise ConfigError("Каталогът изисква заключена GitHub ревизия за системния nixpkgs input.")
+    raise ConfigError("Каталогът изисква поддържан, заключен системен nixpkgs input.")
 
 
 def evaluate(ref, expression):
@@ -143,55 +150,107 @@ def show_package_changes(catalog, lock_path, previous, selected):
             print(f"Пакет в следващия build: {attr} {version}")
 
 
-def choose_software(machine, q, ask, catalog):
-    apps = machine["apps"]
-    recommended = sorted(CATALOG, key=lambda key: (
-        machine["profile"] == "light" and not CATALOG[key]["light_profile"], CATALOG[key]["category"]
+EXTRAS_DRAFT = "Допълнителни програми (Space за избор; може без отметки):"
+PACKAGES_DRAFT = "Запази избраните пакети от nixpkgs (Space за премахване):"
+
+
+def choose_software(machine, q, catalog, *, restore_draft=False):
+    """Edit the two package lists as one section, then accept or discard them."""
+    ui = getattr(q, "q", q)
+    selected = {group: list(machine["apps"][group]) for group in ("extra", "packages")}
+    if restore_draft:
+        for group, question in (("extra", EXTRAS_DRAFT), ("packages", PACKAGES_DRAFT)):
+            saved = q.answers.get(question)
+            if isinstance(saved, list):
+                selected[group] = list(dict.fromkeys(
+                    attr for attr in saved if isinstance(attr, str) and (
+                        attr in CATALOG if group == "extra"
+                        else re.fullmatch(PACKAGE_ATTR, attr) and not managed_app_route(attr)
+                    )
+                ))
+    recommendations = sorted(CATALOG, key=lambda attr: (
+        machine["profile"] == "light" and not CATALOG[attr]["light_profile"],
+        CATALOG[attr]["category"], CATALOG[attr]["label"].casefold(),
     ))
-    apps["extra"] = ask(q.checkbox("Допълнителни програми (Space за избор; може без отметки):", choices=[
-        q.Choice(f'{CATALOG[key]["category"]} · {CATALOG[key]["label"]}', value=key,
-                 checked=key in apps["extra"]) for key in recommended
-    ]))
-    if machine["role"] == "thin" or not catalog:
-        return
-    draft = getattr(q, "answers", {})
-    package_step = "Запази избраните пакети от nixpkgs (Space за премахване):"
-    previous = draft.get(package_step)
-    if not isinstance(previous, list):
-        previous = []
-    for attr in previous:
-        if isinstance(attr, str) and re.fullmatch(PACKAGE_ATTR, attr) and not managed_app_route(attr) and attr not in apps["packages"]:
-            apps["packages"].append(attr)
-    if apps["packages"]:
-        apps["packages"] = ask(q.checkbox(package_step, choices=[
-            q.Choice(attr, value=attr, checked=True) for attr in apps["packages"]
-        ]))
-    # Free-text searches are transient; only the chosen attributes belong in a draft.
-    search_ui = getattr(q, "q", q)
-    notice = getattr(search_ui, "notice", print)
-    while ask(search_ui.confirm("Търси допълнителна програма в nixpkgs?", default=False)):
-        query = ask(search_ui.text("Име на пакет или задача (напр. mousepad, електронна поща):")).strip()
-        if not query:
-            break
-        try:
-            found = catalog.search(query)
-        except ConfigError as error:
-            notice(str(error))
-            break
-        if not found:
-            notice("Няма съвпадения. Пробвай с по-кратко име на пакет.")
-            continue
-        chosen = ask(search_ui.select("Избери резултат:", choices=[
-            search_ui.Choice(label, value=(attr, group), disabled="използвай съответното меню" if group == "managed" else None)
-            for attr, label, group in found
-        ] + [search_ui.Choice("Назад", value=False)]))
-        if chosen:
-            attr, group = chosen
-            if attr in apps[group]:
-                notice(f"{attr} вече е избран.")
-            else:
-                apps[group].append(attr)
-                if hasattr(q, "remember"):
-                    question = package_step if group == "packages" else "Допълнителни програми (Space за избор; може без отметки):"
-                    q.remember(question, apps[group])
-                notice(f"Добавено: {attr}")
+    previous_details = ui.details
+    status = ""
+    query = ""
+    default = "recommended"
+
+    def choices_for(rows):
+        return [ui.Choice(label, value=(attr, group), checked=attr in selected[group])
+                for attr, label, group in rows]
+
+    try:
+        while True:
+            summary = ", ".join(selected["extra"] + selected["packages"])
+            entries = [
+                Section("recommended", "Подбрани програми", "Категории и препоръки за избрания профил."),
+                Section("selected", "Текущ избор", summary or "Още няма избрани допълнителни програми."),
+                Section("done", "Готово", "Приеми избора и се върни към основното меню."),
+            ]
+            if catalog:
+                entries.insert(1, Section("search", "Търсене в nixpkgs",
+                                          "Име на пакет, точен атрибут или дума от подбрания каталог."))
+            screen = choose_section("Допълнителни програми", status or f"Избрани {sum(map(len, selected.values()))}",
+                                    entries, default=default)
+            if screen is None:
+                return False
+            if screen == "done":
+                machine["apps"].update(selected)
+                if restore_draft:
+                    q.remember(EXTRAS_DRAFT, selected["extra"])
+                    q.remember(PACKAGES_DRAFT, selected["packages"])
+                return True
+            default = screen
+            status = ""
+            ui.details = ""
+            if screen == "recommended":
+                rows = [(attr, f'{CATALOG[attr]["category"]} · {CATALOG[attr]["label"]}'
+                         + (" · Подходящо за Light" if machine["profile"] == "light" and CATALOG[attr]["light_profile"] else ""),
+                         "extra") for attr in recommendations]
+                chosen = ui.checkbox("Отбележи подбраните програми", choices=choices_for(rows)).ask()
+                if chosen is not None:
+                    attrs = [attr for attr, _ in chosen]
+                    selected["extra"] = ([attr for attr in selected["extra"] if attr in attrs]
+                                         + [attr for attr in attrs if attr not in selected["extra"]])
+            elif screen == "selected":
+                rows = [(attr, CATALOG[attr]["label"], "extra") for attr in selected["extra"]]
+                rows += [(attr, attr, "packages") for attr in selected["packages"]]
+                if not rows:
+                    status = "Текущият избор е празен."
+                    continue
+                chosen = ui.checkbox("Махни отметката за премахване", choices=choices_for(rows)).ask()
+                if chosen is not None:
+                    for group in selected:
+                        selected[group] = [attr for attr in selected[group] if (attr, group) in chosen]
+            elif screen == "search":
+                value = ui.text("Име на пакет или задача", default=query).ask()
+                if not value or not value.strip():
+                    continue
+                query = value.strip()
+                try:
+                    results = catalog.search(query)
+                except ConfigError as error:
+                    status = str(error)
+                    continue
+                if not results:
+                    status = "Няма съвпадения. Пробвай с по-кратко име на пакет."
+                    continue
+                available = [(attr, label, group) for attr, label, group in results if group != "managed"]
+                managed = [label for _, label, group in results if group == "managed"]
+                if not available:
+                    status = managed[0]
+                    continue
+                if managed:
+                    ui.details = "\n".join(managed)
+                chosen = ui.checkbox("Отбележи пакетите, които да останат в избора", choices=choices_for(available)).ask()
+                if chosen is not None:
+                    for attr, _, group in available:
+                        if (attr, group) not in chosen and attr in selected[group]:
+                            selected[group].remove(attr)
+                    for attr, group in chosen:
+                        if attr not in selected[group]:
+                            selected[group].append(attr)
+    finally:
+        ui.details = previous_details

@@ -200,7 +200,7 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
             m["apps"]["nextcloud"] = ask(q.confirm("Nextcloud клиент с автоматично стартиране?", default=m["apps"]["nextcloud"]))
 
     def extras():
-        choose_software(m, q, ask, SoftwareCatalog(source) if source else None)
+        choose_software(m, q, SoftwareCatalog(source) if source else None, restore_draft=not sectioned)
 
     def temporary_apps():
         m["tools"]["comma"] = ask(q.confirm("Comma — временни програми с готов малък индекс (отделен фиксиран nixpkgs)?", default=m["tools"]["comma"]))
@@ -288,7 +288,7 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
             "profile": choose_profile, "devices": hardware_and_language, "machine": machine,
             "programs": programs, "extras": extras, "fonts": fonts, "comma": temporary_apps,
             "connections": connections, "network": network, "access": access,
-        }, ask, generate_passwords=args.generate_passwords)
+        }, ask, source=source, generate_passwords=args.generate_passwords)
 
     m["role"] = choose_role()
     choose_profile()
@@ -305,20 +305,21 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
     generated = access()
     m = validate_machine(m)
     print("\nПреглед преди подготовка:")
-    terminal.details = installation_report(m, dest)
+    terminal.details = installation_report(m, dest, source)
     if not ask(q.confirm("Да подготвя частния flake и SOPS тайните? Дискът не се променя.", default=True)):
         raise Cancelled
     return m, dest, generated
 
 
-def installation_report(machine, dest):
+def installation_report(machine, dest, source=None):
     report = StringIO()
     with redirect_stdout(report):
         summary(machine)
-    return report.getvalue() + f"\nЛокална директория: {dest}"
+    pin = f"\nРевизия за build: {source}" if source else ""
+    return report.getvalue() + pin + f"\nЛокална директория: {dest}"
 
 
-def install_sections(machine, dest, menus, inventory, disks, choose_role, editors, ask, *, generate_passwords=False):
+def install_sections(machine, dest, menus, inventory, disks, choose_role, editors, ask, *, source=None, generate_passwords=False):
     """Keep accepted sections in the draft and prepare only from a reviewed plan."""
     snapshot_key = "_install_sections"
     roles = {"office": "Office", "hybrid": "Hybrid", "thin": "Thin/Kiosk"}
@@ -425,7 +426,7 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
             except ConfigError as error:
                 message = str(error)
                 continue
-            menus.q.details = installation_report(plan, dest)
+            menus.q.details = installation_report(plan, dest, source)
             try:
                 prepare_build = ask(menus.q.confirm(
                     "Да запазя конфигурацията и да подготвя build? Изтриването се потвърждава отделно.",
