@@ -21,7 +21,7 @@ from .deployment import (
 from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
 from .remote_support import choose as choose_remote_support
 from .revisions import Revision, pick_explicit_revision, revision_report
-from .software import SoftwareCatalog, choose_software, show_package_changes, supports_packages
+from .software import SoftwareCatalog, choose_software, package_delta, show_package_changes, supports_packages
 from .thin_client import edit_connections
 from .tui import Section, TerminalMenus, choose_section
 
@@ -141,7 +141,19 @@ def render_machine(original, changes):
 
 def review(before, after, source, selected_source, catalog, lock_path, new_rustdesk_secret, new_rdp_secret=False):
     changes = {}
-    print("\nПромени за следващия build")
+    if after["role"] != "thin":
+        print("Приложения за добавяне, премахване и обновяване")
+        added, removed = package_delta(before["apps"]["extra"], after["apps"]["extra"])
+        package_added, package_removed = package_delta(before["apps"]["packages"], after["apps"]["packages"])
+        for attr in added:
+            print(f"+ Добавяне: {attr}")
+        for attr in removed:
+            print(f"− Премахване: {attr}")
+        show_package_changes(catalog, lock_path, before["apps"]["packages"], after["apps"]["packages"],
+                             changes_only=True)
+        if not (added or removed or package_added or package_removed):
+            print("Няма добавени или премахнати пакети от каталога.")
+    print("\nНастройки за следващия build")
     for section, fields in EDITABLE.items():
         for key in fields:
             old, new = before[section][key], after[section][key]
@@ -157,14 +169,6 @@ def review(before, after, source, selected_source, catalog, lock_path, new_rustd
         print("  rustdesk.yaml: създаване на криптирана RustDesk парола")
     if new_rdp_secret:
         print("  rdp.yaml: създаване на криптирана RDP парола")
-    if after["role"] != "thin":
-        for attr in before["apps"]["extra"]:
-            if attr not in after["apps"]["extra"]:
-                print(f"  Премахване на подбрана програма: {attr}")
-        for attr in after["apps"]["extra"]:
-            if attr not in before["apps"]["extra"]:
-                print(f"  Добавяне на подбрана програма: {attr}")
-        show_package_changes(catalog, lock_path, before["apps"]["packages"], after["apps"]["packages"])
     if not changes and selected_source == source:
         print("  Няма промени в конфигурацията.")
     return changes
@@ -380,6 +384,7 @@ def edit(deployment, revision):
     if selected_source != source:
         start, end = source_line.span(2)
         _write(flake_path, original_flake[:start] + json.dumps(selected_source) + original_flake[end:])
+    print(f"Ревизия за build: {selected_source}")
     return machine
 
 

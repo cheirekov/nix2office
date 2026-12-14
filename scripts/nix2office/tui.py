@@ -95,7 +95,7 @@ class Section:
     detail: str = ""
 
 
-def choose_section(title, subtitle, entries, *, default=None):
+def choose_section(title, subtitle, entries, *, default=None, shortcut=None):
     """Return a section key, or None when the operator closes the dashboard."""
     from prompt_toolkit.application import Application
     from prompt_toolkit.formatted_text import FormattedText
@@ -129,11 +129,12 @@ def choose_section(title, subtitle, entries, *, default=None):
     def previous_section(event):
         selection._selected_index = (selection._selected_index - 1) % len(entries)
 
-    has_review = any(entry.key == "review" for entry in entries)
-    if has_review:
+    if shortcut is None and any(entry.key == "review" for entry in entries):
+        shortcut = ("review", "Преглед")
+    if shortcut:
         @bindings.add("f10", eager=True)
-        def open_review(event):
-            event.app.exit(result="review")
+        def open_shortcut(event):
+            event.app.exit(result=shortcut[0])
 
     @bindings.add("escape", eager=True)
     @bindings.add("c-c", eager=True)
@@ -170,7 +171,8 @@ def choose_section(title, subtitle, entries, *, default=None):
         label(subtitle, "class:subtitle", height=Dimension(max=3)),
         Window(height=lambda: int(output.get_size().rows >= 16)),
         DynamicContainer(body),
-        label("↑↓/Tab Избор  Enter Отвори  Esc Назад" + ("  F10 Преглед" if has_review else ""), "class:help"),
+        label("↑↓/Tab Избор  Enter Отвори  Esc Назад"
+              + (f"  F10 {shortcut[1]}" if shortcut else ""), "class:help"),
     ], style="class:screen"), focused_element=selection)
     active_style = "bold reverse"
     if output.get_default_color_depth() != ColorDepth.DEPTH_1_BIT:

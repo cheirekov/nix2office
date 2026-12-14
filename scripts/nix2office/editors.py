@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from .config import ConfigError, DEFAULTS, validate_machine
+from .software import package_delta
 from .tui import Section, choose_section
 
 
@@ -42,6 +43,7 @@ def edit_fields(q, title, table, fields, subtitle="Промени само ну�
 
 def edit_applications(machine, q, catalog_editor):
     apps, fonts = machine["apps"], machine["fonts"]
+    original_packages = apps["extra"] + apps["packages"]
     focus = None
     while True:
         office = apps["office"]
@@ -56,8 +58,14 @@ def edit_applications(machine, q, catalog_editor):
         }
         rows = [Section(key, label, values[value]) for key, (label, values, value) in fields.items()]
         selected = apps["extra"] + apps["packages"]
-        rows.append(Section("catalog", "Каталог", ", ".join(selected) or "Търсене и избор на пакети"))
-        focus = choose_section("Приложения", "Основни приложения, съвместимост с документи и каталог.",
+        added, removed = package_delta(original_packages, selected)
+        changes = [f"+ {name}" for name in added] + [f"− {name}" for name in removed]
+        rows.append(Section("catalog", "Каталог",
+                            "\n".join(changes) or ", ".join(selected) or "Търсене и избор на пакети"))
+        subtitle = "Запазен избор за преглед · " + ", ".join(changes) if changes else (
+            "Основни приложения, съвместимост с документи и каталог."
+        )
+        focus = choose_section("Приложения", subtitle,
                                rows, default=focus)
         if focus is None:
             return

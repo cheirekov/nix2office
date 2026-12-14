@@ -193,6 +193,7 @@ class EditTests(unittest.TestCase):
         result = self.machine.read_text(encoding="utf-8")
         self.assertEqual(result.replace('packages = ["mousepad"]\n', ""), MACHINE)
         self.assertIn('apps.packages: [] → ["mousepad"]', self.reports[0])
+        self.assertTrue(self.reports[0].splitlines()[1].startswith("+ Добавяне: mousepad "))
         self.assertNotIn("Nix2office pin:", self.reports[0])
         self.build.assert_called_once()
 
