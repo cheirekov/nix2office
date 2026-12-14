@@ -73,13 +73,30 @@ class SoftwareTests(unittest.TestCase):
         self.assertEqual(machine["apps"]["packages"], ["mousepad"])
         self.assertEqual(machine["apps"]["extra"], ["vlc", "remmina"])
         q.overrides["Махни отметката за премахване"] = [[("vlc", "extra")], [("vlc", "extra")]]
-        with patch("nix2office.software.choose_section", side_effect=["selected", None]):
+        with patch("nix2office.software.choose_section", side_effect=["selected", None, "discard"]):
             self.assertFalse(choose_software(machine, q, catalog))
         self.assertEqual(machine["apps"]["packages"], ["mousepad"])
         with patch("nix2office.software.choose_section", side_effect=["selected", "done"]):
             self.assertTrue(choose_software(machine, q, catalog))
         self.assertEqual(machine["apps"]["packages"], [])
         self.assertEqual(machine["apps"]["extra"], ["vlc"])
+
+    def test_wine_is_visible_and_can_be_kept_when_leaving_catalog(self):
+        catalog = SoftwareCatalog("example")
+        machine = copy.deepcopy(DEFAULTS)
+        q = FakeQ()
+        q.details = ""
+        q.overrides = {
+            "Име на пакет или задача": ["wine"],
+            "Отбележи пакетите, които да останат в избора": [[("wine", "packages")]],
+        }
+        with patch.object(catalog, "search", return_value=[("wine", "Wine 11.0", "packages")]), \
+                patch("nix2office.software.choose_section", side_effect=["search", None, "done"]) as navigate:
+            self.assertTrue(choose_software(machine, q, catalog))
+        self.assertIn("+ wine", navigate.call_args_list[1].args[1])
+        self.assertEqual(navigate.call_args_list[1].kwargs["default"], "done")
+        self.assertIn("+ wine", navigate.call_args.args[2][0].detail)
+        self.assertEqual(machine["apps"]["packages"], ["wine"])
 
     def test_cyberus_pin_is_addressable_by_its_locked_archive_hash(self):
         lock = deployment_lock("a" * 40)

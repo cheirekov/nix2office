@@ -51,7 +51,7 @@ class RecoveryTests(unittest.TestCase):
             }
             with patch.dict("sys.modules", questionary=q), contextlib.redirect_stdout(io.StringIO()), \
                  patch("nix2office.wizard.choose_section", side_effect=["review", "access", "review"]) as navigate:
-                machine, _, _ = wizard(args, sectioned=True, inventory=inventory)
+                machine, _, _, _ = wizard(args, sectioned=True, inventory=inventory)
             self.assertEqual(machine["apps"]["browser"], "firefox-esr")
             self.assertEqual(machine["apps"]["packages"], [])
             self.assertIn("администраторски достъп", navigate.call_args_list[1].args[1])
@@ -72,22 +72,32 @@ class RecoveryTests(unittest.TestCase):
             args = SimpleNamespace(output=dest, target="rescue", hardware_json=None,
                                    generate_passwords=False)
             source = "github:cheirekov/nix2office/" + "a" * 40
+            selected = "github:cheirekov/nix2office/" + "b" * 40
             q = FakeQ()
             q.overrides = {
                 "Да включа SSH за admin само с публичен ключ?": [False],
                 "SSH ще е изключен. Продължавам без отдалечен SSH достъп?": [True],
                 "Име на пакет или задача": ["mousepad"],
                 "Отбележи пакетите, които да останат в избора": [[("mousepad", "packages")]],
+                "Ревизия на Nix2office · 40 знака": ["b" * 40],
                 "Да запазя конфигурацията и да подготвя build? Изтриването се потвърждава отделно.": [True],
             }
             with patch.dict("sys.modules", questionary=q), contextlib.redirect_stdout(io.StringIO()), \
-                 patch("nix2office.wizard.choose_section", side_effect=["access", "extras", "review"]), \
+                 patch("nix2office.wizard.choose_section", side_effect=["system", "custom", "access", "programs", "review"]), \
+                 patch("nix2office.wizard.Revision.base", "nixos-26.11 · example"), \
+                 patch("nix2office.wizard.supports_packages", return_value=True) as adapter, \
+                 patch("nix2office.editors.choose_section", side_effect=["catalog", None]), \
+                 patch("nix2office.wizard.revision_report", return_value="example versions"), \
+                 patch("nix2office.software.SoftwareCatalog.check_packages"), \
                  patch("nix2office.software.choose_section", side_effect=["search", "done"]), \
                  patch("nix2office.software.SoftwareCatalog.search",
-                       return_value=[("mousepad", "Mousepad", "packages")]):
-                machine, _, _ = wizard(args, source=source, sectioned=True,
+                       autospec=True, return_value=[("mousepad", "Mousepad", "packages")]) as search:
+                machine, _, _, selected_source = wizard(args, source=source, sectioned=True,
                                        inventory=parse_probe(inventory_text()))
             self.assertEqual(machine["apps"]["packages"], ["mousepad"])
+            self.assertEqual(selected_source, selected)
+            adapter.assert_called_once_with(selected)
+            self.assertEqual(search.call_args.args[0].source, selected)
             self.assertIn(source, installation_report(machine, dest, source))
             self.assertFalse(dest.exists())
 
@@ -104,13 +114,13 @@ class RecoveryTests(unittest.TestCase):
             q = FakeQ()
             q.overrides = {
                 "Роля на машината:": ["thin"],
-                "Връзки на киоска (Space избира, Enter продължава):": [["https"]],
-                "HTTPS 1 · Име на портала (латиница):": ["cloud"],
-                "HTTPS 1 · Адрес на портала (https://…):": ["https://workspace.example.org/"],
+                "Име": ["cloud"],
+                "HTTPS адрес": ["https://workspace.example.org/"],
                 "Да включа SSH за admin само с публичен ключ?": [False],
                 "SSH ще е изключен. Продължавам без отдалечен SSH достъп?": [True],
             }
             with patch.dict("sys.modules", questionary=q), contextlib.redirect_stdout(io.StringIO()), \
+                 patch("nix2office.thin_client.choose_section", side_effect=["portals:new", "name", "url", "save", "done"]), \
                  patch("nix2office.wizard.choose_section", side_effect=["access", "review", "connections", None]) as navigate:
                 with self.assertRaises(Cancelled):
                     wizard(args, sectioned=True, inventory=inventory)
@@ -121,7 +131,7 @@ class RecoveryTests(unittest.TestCase):
             resumed.overrides["Да запазя конфигурацията и да подготвя build? Изтриването се потвърждава отделно."] = [True]
             with patch.dict("sys.modules", questionary=resumed), contextlib.redirect_stdout(io.StringIO()), \
                  patch("nix2office.wizard.choose_section", return_value="review"):
-                machine, _, _ = wizard(args, sectioned=True, inventory=inventory)
+                machine, _, _, _ = wizard(args, sectioned=True, inventory=inventory)
             self.assertEqual(machine["role"], "thin")
             self.assertEqual(machine["thin_client"]["portals"], [{"name": "cloud", "url": "https://workspace.example.org/"}])
             self.assertNotIn("Да включа SSH за admin само с публичен ключ?", dict(resumed.prompts))

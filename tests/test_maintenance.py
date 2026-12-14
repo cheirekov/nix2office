@@ -37,6 +37,23 @@ wireguard = false
 """
 
 class MaintenanceTests(unittest.TestCase):
+    def test_existing_rdp_secret_requires_confirmation_for_new_destination(self):
+        from copy import deepcopy
+        before = validate_machine({
+            "disk": "/dev/disk/by-id/ata-EXAMPLE", "role": "hybrid",
+            "thin_client": {"credentials": "sops", "profiles": [
+                {"name": "accounts", "host": "rdp1.example.test", "user": "demo"},
+            ]},
+        })
+        draft = deepcopy(before)
+        profile = draft["thin_client"]["profiles"][0]
+        profile.update(name="accounting", remote_apps=["WINWORD.EXE"])
+        self.assertEqual(m.reused_rdp_destinations(before, draft, True), [])
+        profile["host"] = "rdp2.example.test"
+        self.assertEqual(m.reused_rdp_destinations(before, draft, False), [])
+        self.assertEqual(m.reused_rdp_destinations(before, draft, True),
+                         [("rdp2.example.test", 3389, "demo")])
+
     def test_interactive_maintenance_opens_dashboard_and_can_cancel(self):
         for flags in ([], ["--apply", "--target", "admin@192.0.2.10"]):
             with self.subTest(flags=flags), patch.object(sys, "argv", ["maintain", *flags]), \
@@ -121,7 +138,8 @@ class EditTests(unittest.TestCase):
         self.reports = []
         self.output = io.StringIO()
 
-    def edit(self, sections, answers, *, packages=True, select=None, revision=None, rustdesk=None):
+    def edit(self, sections, answers, *, packages=True, select=None, revision=None, rustdesk=None,
+             app_fields=("catalog", None), checked=None):
         args = ["maintain", "--edit", "--deployment", str(self.deployment)]
         if revision:
             args += ["--revision", revision]
@@ -153,6 +171,9 @@ class EditTests(unittest.TestCase):
             patch.dict(m.os.environ, {"NIX2OFFICE_SOURCE": HELPER}),
             patch.object(sys, "argv", args),
             patch.object(m, "choose_section", side_effect=sections) as self.dashboard,
+            patch.object(m, "checked_update", return_value=m.UpdateCheck("example update", checked)),
+            patch("nix2office.editors.choose_section", side_effect=app_fields),
+            patch.object(m, "revision_report", return_value="example versions"),
             patch.object(m, "supports_packages", side_effect=lambda pin: pin != PIN or packages) as self.capability,
             patch.object(m, "choose_software", side_effect=program_selection) as self.software,
             patch.object(m, "choose_remote_support", side_effect=rustdesk),
@@ -173,6 +194,7 @@ class EditTests(unittest.TestCase):
         result = self.machine.read_text(encoding="utf-8")
         self.assertEqual(result.replace('packages = ["mousepad"]\n', ""), MACHINE)
         self.assertIn('apps.packages: [] → ["mousepad"]', self.reports[0])
+        self.assertTrue(self.reports[0].splitlines()[1].startswith("+ Добавяне: mousepad "))
         self.assertNotIn("Nix2office pin:", self.reports[0])
         self.build.assert_called_once()
 
@@ -208,8 +230,33 @@ class EditTests(unittest.TestCase):
         self.assertIn(f"Nix2office pin: {PIN} → {HELPER}", self.reports[0])
         self.capability.assert_not_called()
 
+    def test_checked_update_with_apps_uses_same_revision_for_catalog_and_build(self):
+        self.assertEqual(self.edit(["update_apps", "review"], [True], select=["mousepad"],
+                                   checked=HELPER), 0)
+        first_menu = self.dashboard.call_args_list[0].args[2]
+        self.assertIn("update_apps", [entry.key for entry in first_menu])
+        self.assertEqual(self.catalog_source, HELPER)
+        self.assertIn("+ Добавяне: mousepad", self.reports[0])
+        self.assertIn(f"Nix2office pin: {PIN} → {HELPER}", self.reports[0])
+        self.assertIn(HELPER, self.flake.read_text())
+        self.build.assert_called_once()
+
+    def test_checked_update_only_leaves_apps_and_secrets_untouched(self):
+        self.assertEqual(self.edit(["update_only", "review"], [True], checked=HELPER), 0)
+        self.software.assert_not_called()
+        self.assertEqual(self.machine.read_text(), MACHINE)
+        self.assertEqual((self.deployment / "secrets.yaml").read_text(), "TEST_ONLY")
+        self.assertIn(HELPER, self.flake.read_text())
+
+    def test_update_proposal_can_be_ignored(self):
+        self.assertEqual(self.edit(["programs", "review"], [True], select=["mousepad"],
+                                   checked=HELPER), 0)
+        self.assertEqual(self.catalog_source, PIN)
+        self.assertIn(PIN, self.flake.read_text())
+
     def test_revision_and_fonts_diff(self):
-        self.assertEqual(self.edit(["fonts", "review"], [True, True, True], revision="c" * 40), 0)
+        self.assertEqual(self.edit(["programs", "review"], [True, True], revision="c" * 40,
+                                   app_fields=("microsoft_core", None)), 0)
         settings = tomllib.loads(MACHINE)
         settings["fonts"] = {"microsoft_core": True}
         self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)
@@ -219,8 +266,9 @@ class EditTests(unittest.TestCase):
         self.assertNotIn("fonts.office_fallbacks:", self.reports[0])
         self.prepare_secret.assert_not_called()
 
-    def test_cancelled_section_discards_partial_change(self):
-        self.assertEqual(self.edit(["fonts", "comma", "review"], [False, None, True, True]), 0)
+    def test_cancelled_field_does_not_change_other_settings(self):
+        self.assertEqual(self.edit(["programs", "comma", "review"], [None, True, True],
+                                   app_fields=("office_fallbacks", None)), 0)
         settings = tomllib.loads(MACHINE)
         settings["tools"] = {"comma": True}
         self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)

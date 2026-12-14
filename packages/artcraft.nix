@@ -3,8 +3,8 @@
 let
   releases = {
     wordcraft = {
-      version = "0.19.1";
-      hash = "sha256-7I2MwrkgSsA9E4DOyRDe/fLohQ2T6bh9YYTq/vYZaLQ=";
+      version = "0.21.0";
+      hash = "sha256-wlKKkqGO7Te9GUOTI8+G+2fQUIi1ye+SWlEFwum13ec=";
     };
     gridcraft = {
       version = "0.20.0";

@@ -1,8 +1,12 @@
 """Configure the selected kiosk connections and RDP settings."""
+from copy import deepcopy
+
 from .config import (
     AWS_WORKSPACES_PROFILE, ConfigError, KEP_PROVIDERS, KIOSK_CLIENTS,
-    kiosk_client_names, text, validate_connection_name, validate_portal_url,
+    kiosk_client_names, text, validate_connection_name, validate_machine, validate_portal_url,
 )
+from .editors import YES_NO, choice, edit_fields
+from .tui import Section, choose_section
 
 
 def parse_remote_apps(text):
@@ -187,3 +191,174 @@ def _choose_rdp_settings(tc, q, ask, *, is_kiosk):
             'RemoteApp: Unicode вход от локалната подредба (Alt+Shift за BG/EN)?',
             default=True,
         ))
+
+
+class Back(Exception):
+    """Cancel the current connection operation."""
+
+
+def _ask(prompt):
+    value = prompt.ask()
+    if value is None:
+        raise Back
+    return value
+
+
+def _profile_editor(q, tc, kind, current):
+    label = "RDP профил" if kind == "profiles" else "HTTPS портал"
+    original = current or {}
+    draft = dict(original)
+    names = {p["name"] for key in ("profiles", "portals") for p in tc[key] if p is not current}
+    names.update(kiosk_client_names(tc))
+    fields = {"name": ("Име", lambda value: validate_connection_name(value, names))}
+    if kind == "profiles":
+        draft.setdefault("port", 3389)
+        fields.update({
+            "host": ("Windows хост", _rdp_host),
+            "user": ("Windows потребител", lambda value: _required_text(value, "Windows потребител")),
+            "port": ("Порт", _rdp_port),
+            "remote_apps": ("RemoteApp · списък с имена или пътища", lambda value: None),
+        })
+    else:
+        fields["url"] = ("HTTPS адрес", validate_portal_url)
+    focus = None
+    def display(key):
+        value = draft.get(key, "")
+        return ", ".join(value) if isinstance(value, list) else str(value)
+    while True:
+        missing = [key for key in fields if key != "remote_apps" and not draft.get(key)]
+        rows = [Section(key, ("! " if key in missing else "") + title, display(key))
+                for key, (title, _) in fields.items()]
+        rows.append(Section("save", "Запази", "Попълни задължителните полета." if missing else "Готово"))
+        if current:
+            rows.append(Section("remove", "Премахни"))
+        focus = choose_section(label, draft.get("name", "Нова връзка"), rows, default=focus)
+        if focus is None:
+            return
+        if focus == "save":
+            if missing:
+                focus = missing[0]
+                continue
+            if current is None:
+                tc[kind].append(draft)
+                if kind == "profiles" and not any(p.get("remote_apps") for p in tc[kind][:-1]):
+                    if draft.get("remote_apps"):
+                        tc["unicode_keyboard"] = True
+            else:
+                if tc["startup_profile"] == current["name"]:
+                    tc["startup_profile"] = draft["name"]
+                current.update(draft)
+            return
+        if focus == "remove":
+            if _ask(q.confirm(f'Премахни „{current["name"]}“?', default=False)):
+                tc[kind].remove(current)
+                if tc["startup_profile"] == current["name"]:
+                    tc.update(startup="menu", startup_profile="")
+                return
+        else:
+            title, validate = fields[focus]
+            try:
+                value = _field(q, _ask, title, validate, display(focus))
+            except Back:
+                continue
+            if focus == "port":
+                value = int(value or "3389")
+            elif focus == "remote_apps":
+                value = parse_remote_apps(value)
+            draft[focus] = value
+
+
+def edit_connections(machine, q):
+    is_kiosk = machine["role"] == "thin"
+    tc = deepcopy(machine["thin_client"])
+    focus, status = None, ""
+    had_rdp = bool(tc["profiles"])
+    while True:
+        rows = []
+        kinds = ("profiles", "portals") if is_kiosk else ("profiles",)
+        for kind in kinds:
+            suffix = "RDP профил" if kind == "profiles" else "HTTPS портал"
+            rows.extend(Section(f"{kind}:{i}", p["name"], p.get("host") or p.get("url"))
+                        for i, p in enumerate(tc[kind]))
+            rows.append(Section(f"{kind}:new", f"Добави {suffix}"))
+        if tc["profiles"]:
+            rows.extend([Section("options", "RDP настройки", tc["credentials"]),
+                         Section("devices", "Пренасочване на устройства", ", ".join(tc["redirect"]))])
+            if is_kiosk:
+                rows.append(Section("usb_kep", "Флашки и КЕП"))
+        rows.append(Section("clients", "Допълнителни клиенти", ", ".join(kiosk_client_names(tc))))
+        if is_kiosk and (tc["profiles"] or tc["portals"] or kiosk_client_names(tc)):
+            rows.append(Section("startup", "При вход", tc["startup_profile"] or tc["startup"]))
+        rows.append(Section("done", "Запази връзките"))
+        focus = choose_section("Отдалечени връзки", status or "Избери профил или добави нов.", rows, default=focus)
+        status = ""
+        if focus is None:
+            return False
+        previous = deepcopy(tc)
+        try:
+            if focus == "done":
+                if is_kiosk and had_rdp and not tc["profiles"]:
+                    tc.update(credentials="interactive", allow_other_account=False, allow_personal_connections=False,
+                              usb_storage=False, kep_provider="", redirect=[])
+                validate_machine({**machine, "disk": machine["disk"] or "/dev/disk/by-id/ata-EXAMPLE",
+                                  "thin_client": tc})
+                machine["thin_client"] = tc
+                return True
+            if ":" in focus:
+                kind, index = focus.split(":", 1)
+                _profile_editor(q, tc, kind, None if index == "new" else tc[kind][int(index)])
+                if is_kiosk and not had_rdp and tc["profiles"]:
+                    tc["fullscreen"] = True
+                    tc["redirect"] = [name for name in tc["redirect"] if name not in ("smartcard", "drives")]
+                    had_rdp = True
+            elif focus == "options":
+                edit_fields(q, "RDP настройки", tc, (
+                    ("credentials", "Windows парола", {"interactive": "Интерактивен вход", "sops": "Криптирана в SOPS"}),
+                    ("allow_other_account", "Вход с друг акаунт", YES_NO),
+                    ("allow_personal_connections", "Лични връзки", YES_NO),
+                    ("fullscreen", "Пълен екран", YES_NO),
+                    ("unicode_keyboard", "RemoteApp · Unicode вход", YES_NO),
+                    ("gfx", "Графика", {"auto": "Автоматично", "rfx": "RFX", "software": "Софтуерна"}),
+                ))
+            elif focus == "usb_kep":
+                edit_fields(q, "Флашки и КЕП", tc, (
+                    ("usb_storage", "Флашки · само за четене", YES_NO),
+                    ("kep_provider", "КЕП", {"": "Изключен", **KEP_PROVIDERS}),
+                ))
+                if tc["usb_storage"] != previous["usb_storage"] and tc["usb_storage"] and "usb" in tc["redirect"]:
+                    tc["redirect"].remove("usb")
+                if tc["kep_provider"] != previous["kep_provider"]:
+                    if tc["kep_provider"] and "smartcard" not in tc["redirect"]:
+                        tc["redirect"].insert(0, "smartcard")
+                    if not tc["kep_provider"] and "smartcard" in tc["redirect"]:
+                        tc["redirect"].remove("smartcard")
+            elif focus == "devices":
+                redirects = {
+                    "clipboard": "Clipboard", "audio": "Аудио", "drives": "Папка Shared",
+                    "usb": "USB", "smartcard": "Смарткарта",
+                }
+                if is_kiosk:
+                    del redirects["drives"], redirects["smartcard"]
+                    if tc["usb_storage"]:
+                        del redirects["usb"]
+                tc["redirect"] = _ask(q.checkbox("Пренасочване на устройства:", choices=[
+                    q.Choice(label, value=name, checked=name in tc["redirect"]) for name, label in redirects.items()
+                ]))
+                if is_kiosk and tc["kep_provider"]:
+                    tc["redirect"].insert(0, "smartcard")
+            elif focus == "clients":
+                enabled = _ask(q.checkbox("Допълнителни клиенти:", choices=[
+                    q.Choice(client["label"], value=name, checked=name in kiosk_client_names(tc))
+                    for name, client in KIOSK_CLIENTS.items() if is_kiosk or client.get("hybrid")
+                ]))
+                tc["aws_workspaces"] = AWS_WORKSPACES_PROFILE in enabled
+                tc["native_clients"] = [name for name in enabled if name != AWS_WORKSPACES_PROFILE]
+                if previous["startup_profile"] in kiosk_client_names(previous) and previous["startup_profile"] not in enabled:
+                    tc.update(startup="menu", startup_profile="")
+            elif focus == "startup":
+                _choose_kiosk_startup(tc, q, _ask)
+        except Back:
+            tc = previous
+        except ConfigError as error:
+            tc = previous
+            status = str(error)

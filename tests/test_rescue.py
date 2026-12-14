@@ -74,8 +74,8 @@ class RescueBoundaries(unittest.TestCase):
              patch.object(rescue,'check_destination'), patch.object(rescue,'pinned_source',return_value='github:owner/repo/'+'a'*40), \
              patch.object(rescue,'load_machine',return_value=machine), \
              patch.object(rescue,'probe',return_value=inventory), \
-             patch.object(rescue,'wizard',return_value=(machine,destination,False)) as wizard, \
-             patch.object(rescue,'prepare',return_value=destination), \
+             patch.object(rescue,'wizard',return_value=(machine,destination,False,'github:owner/repo/'+'b'*40)) as wizard, \
+             patch.object(rescue,'prepare',return_value=destination) as prepare, \
              patch.object(rescue.subprocess,'run',side_effect=execute), \
              patch.object(rescue.subprocess,'check_output',return_value='SHA256:EXAMPLE'):
             confirm.return_value.ask.side_effect = confirms
@@ -88,6 +88,7 @@ class RescueBoundaries(unittest.TestCase):
             wizard.assert_called_once()
             self.assertTrue(wizard.call_args.kwargs['sectioned'])
             self.assertIs(wizard.call_args.kwargs['inventory'], inventory)
+            self.assertEqual(prepare.call_args.args[2], 'github:owner/repo/'+'b'*40)
         return calls
 
     def test_unconfirmed_host_never_authenticates_or_builds(self):

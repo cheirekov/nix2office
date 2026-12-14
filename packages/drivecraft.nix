@@ -2,10 +2,10 @@
 
 pkgs.stdenv.mkDerivation (finalAttrs: {
   pname = "drivecraft";
-  version = "0.16.0";
+  version = "0.23.0";
   src = pkgs.fetchurl {
     url = "https://github.com/fballiano/drivecraft/releases/download/v${finalAttrs.version}/DriveCraft-${finalAttrs.version}-linux-x64.tar.gz";
-    hash = "sha256-hkSShly4CtTJW/rtYRDbuBXcoixi16NrfYQkPx/o4+8=";
+    hash = "sha256-9jB0QFPo6jNwAueEtb9caMGfmPM/QEJy2moCuS1hFxI=";
   };
 
   nativeBuildInputs = [ pkgs.autoPatchelfHook ];

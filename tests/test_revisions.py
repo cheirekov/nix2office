@@ -1,0 +1,44 @@
+"""Verify the checked main update policy without network access."""
+import unittest
+from unittest.mock import patch
+
+from nix2office.revisions import checked_update, public_revision
+
+
+OLD = "a" * 40
+NEW = "b" * 40
+RUN = {"head_sha": NEW, "head_branch": "main", "event": "push",
+       "status": "completed", "conclusion": "success"}
+
+
+class UpdateCheckTests(unittest.TestCase):
+    def test_local_git_revision_can_update_to_checked_main(self):
+        with patch("nix2office.revisions._github_json", side_effect=[
+            {"workflow_runs": [RUN]}, {"status": "ahead"},
+        ]) as api:
+            result = checked_update(f"git+file:///repo?rev={OLD}")
+        self.assertEqual(result.source, public_revision(NEW))
+        self.assertIn("/actions/workflows/checks.yml/runs?branch=main&event=push&status=success", api.call_args_list[0].args[0])
+        self.assertEqual(api.call_args_list[1].args[0], f"/compare/{OLD}...{NEW}?per_page=1")
+
+    def test_rejects_nonmain_unsuccessful_or_invalid_candidates(self):
+        for update in ({"head_branch": "dev"}, {"event": "pull_request"},
+                       {"conclusion": "failure"}, {"head_sha": "../main"}):
+            with self.subTest(update=update), patch("nix2office.revisions._github_json",
+                 return_value={"workflow_runs": [{**RUN, **update}]}) as api:
+                self.assertIsNone(checked_update(public_revision(OLD)).source)
+                api.assert_called_once()
+
+    def test_no_downgrade_and_no_recommendation_for_divergent_revisions(self):
+        for status in ("behind", "diverged", "identical"):
+            with self.subTest(status=status), patch("nix2office.revisions._github_json", side_effect=[
+                {"workflow_runs": [RUN]}, {"status": status},
+            ]):
+                self.assertIsNone(checked_update(public_revision(OLD)).source)
+
+    def test_existing_revision_or_unavailable_network_keeps_current_pin(self):
+        with patch("nix2office.revisions._github_json", return_value={"workflow_runs": [RUN]}) as api:
+            self.assertIsNone(checked_update(public_revision(NEW)).source)
+            api.assert_called_once()
+        with patch("nix2office.revisions._github_json", side_effect=TimeoutError):
+            self.assertIsNone(checked_update(public_revision(OLD)).source)

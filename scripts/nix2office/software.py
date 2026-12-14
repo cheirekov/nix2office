@@ -60,6 +60,19 @@ def evaluate(ref, expression):
                      "--apply", f"pkgs: let info = {PACKAGE_INFO}; in {expression}"])
 
 
+def supports_packages(source):
+    # Older machine adapters may ignore the field or reject it entirely.
+    return nix_json(["eval", "--impure", "--json", "--expr", f'''
+      let
+        project = builtins.getFlake {json.dumps(source)};
+        file = builtins.toFile "catalog-capability.toml" ''[apps]
+        packages = ["hello"]
+        '';
+        accepted = builtins.tryEval ((project.lib.machineModule file {{ lib = {{}}; }}).nix2office.apps.packages or [] == ["hello"]);
+      in accepted.success && accepted.value
+    '''])
+
+
 class SoftwareCatalog:
     def __init__(self, source):
         self.source = source
@@ -126,7 +139,12 @@ class SoftwareCatalog:
         return versions
 
 
-def show_package_changes(catalog, lock_path, previous, selected):
+def package_delta(before, after):
+    return ([name for name in after if name not in before],
+            [name for name in before if name not in after])
+
+
+def show_package_changes(catalog, lock_path, previous, selected, *, changes_only=False):
     if not previous and not selected:
         return
     versions = catalog.check_packages(selected)
@@ -138,15 +156,16 @@ def show_package_changes(catalog, lock_path, previous, selected):
             old_versions = versions if old_ref == catalog.nixpkgs else catalog.check_packages(kept, ref=old_ref, required=False)
         except (ConfigError, OSError, ValueError):
             print("Предишните версии не могат да се прочетат. Показвам версиите от избрания pin.")
-    for attr in previous:
-        if attr not in versions:
-            print(f"Премахване: {attr}")
-    for attr, version in versions.items():
-        if attr not in previous:
-            print(f"Добавяне: {attr} {version}")
-        elif attr in old_versions and old_versions[attr] != version:
+    added, removed = package_delta(previous, selected)
+    for attr in added:
+        print(f"+ Добавяне: {attr} {versions[attr]}")
+    for attr in removed:
+        print(f"− Премахване: {attr}")
+    for attr in kept:
+        version = versions[attr]
+        if attr in old_versions and old_versions[attr] != version:
             print(f"Обновяване: {attr} {old_versions[attr]} → {version}")
-        else:
+        elif not changes_only:
             print(f"Пакет в следващия build: {attr} {version}")
 
 
@@ -173,6 +192,7 @@ def choose_software(machine, q, catalog, *, restore_draft=False):
         CATALOG[attr]["category"], CATALOG[attr]["label"].casefold(),
     ))
     previous_details = ui.details
+    before = machine["apps"]["extra"] + machine["apps"]["packages"]
     status = ""
     query = ""
     default = "recommended"
@@ -183,19 +203,32 @@ def choose_software(machine, q, catalog, *, restore_draft=False):
 
     try:
         while True:
-            summary = ", ".join(selected["extra"] + selected["packages"])
+            current = selected["extra"] + selected["packages"]
+            summary = ", ".join(current)
+            added, removed = package_delta(before, current)
+            changes = [f"+ {name}" for name in added] + [f"− {name}" for name in removed]
             entries = [
                 Section("recommended", "Подбрани програми", "Категории и препоръки за избрания профил."),
                 Section("selected", "Текущ избор", summary or "Още няма избрани допълнителни програми."),
-                Section("done", "Готово", "Приеми избора и се върни към основното меню."),
+                Section("done", "Запази избора", "\n".join(changes) or "Няма промени в избора."),
             ]
             if catalog:
                 entries.insert(1, Section("search", "Търсене в nixpkgs",
                                           "Име на пакет, точен атрибут или дума от подбрания каталог."))
-            screen = choose_section("Допълнителни програми", status or f"Избрани {sum(map(len, selected.values()))}",
-                                    entries, default=default)
+            screen = choose_section("Допълнителни програми",
+                                    status or (", ".join(changes) if changes else f"Избрани пакети · {len(current)}"),
+                                    entries, default=default, shortcut=("done", "Запази"))
             if screen is None:
-                return False
+                if not changes:
+                    return False
+                screen = choose_section("Запазване на избора", "Има непотвърдени промени в каталога.", [
+                    Section("done", "Запази избора", "\n".join(changes)),
+                    Section("discard", "Отхвърли промените"),
+                ], default="done")
+                if screen == "discard":
+                    return False
+                if screen is None:
+                    continue
             if screen == "done":
                 machine["apps"].update(selected)
                 if restore_draft:
@@ -252,5 +285,6 @@ def choose_software(machine, q, catalog, *, restore_draft=False):
                     for attr, group in chosen:
                         if attr not in selected[group]:
                             selected[group].append(attr)
+                    default = "done"
     finally:
         ui.details = previous_details

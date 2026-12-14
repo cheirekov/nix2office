@@ -16,6 +16,17 @@ from nix2office.tui import Section, TerminalMenus, choose_section
 
 
 class DashboardTests(unittest.TestCase):
+    def test_f10_opens_review_directly(self):
+        with create_pipe_input() as keys:
+            keys.send_text("\x1b[21~")
+            terminal = DummyOutput()
+            with patch("prompt_toolkit.output.create_output", return_value=terminal), \
+                    create_app_session(input=keys, output=terminal):
+                result = choose_section("Поддръжка", "Hybrid", [
+                    Section("programs", "Приложения"), Section("review", "Преглед"),
+                ])
+        self.assertEqual(result, "review")
+
     def test_dashboard_renders_and_opens_selected_section_at_different_sizes(self):
         sections = [
             Section("programs", "Програми", "DriveCraft"),
@@ -34,7 +45,7 @@ class DashboardTests(unittest.TestCase):
                     result = choose_section("Поддръжка", "Hybrid", sections, default="fonts")
                 self.assertEqual(result, "review")
                 self.assertIn("Nix2office", screen.getvalue())
-                self.assertIn("Esc Изход", screen.getvalue())
+                self.assertIn("Esc Назад", screen.getvalue())
 
     def test_edit_and_review_stay_in_full_screen_at_console_size(self):
         terminal = DummyOutput()
