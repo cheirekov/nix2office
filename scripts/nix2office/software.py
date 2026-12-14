@@ -60,6 +60,19 @@ def evaluate(ref, expression):
                      "--apply", f"pkgs: let info = {PACKAGE_INFO}; in {expression}"])
 
 
+def supports_packages(source):
+    # Older machine adapters may ignore the field or reject it entirely.
+    return nix_json(["eval", "--impure", "--json", "--expr", f'''
+      let
+        project = builtins.getFlake {json.dumps(source)};
+        file = builtins.toFile "catalog-capability.toml" ''[apps]
+        packages = ["hello"]
+        '';
+        accepted = builtins.tryEval ((project.lib.machineModule file {{ lib = {{}}; }}).nix2office.apps.packages or [] == ["hello"]);
+      in accepted.success && accepted.value
+    '''])
+
+
 class SoftwareCatalog:
     def __init__(self, source):
         self.source = source

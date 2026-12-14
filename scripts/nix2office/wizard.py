@@ -7,9 +7,11 @@ from pathlib import Path
 
 from .config import ConfigError, DEFAULTS, validate_machine, validate_public_key
 from .deployment import PreparationError, check_destination, summary
+from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
+from .revisions import Revision, pick_explicit_revision, public_revision, revision_report
 from .ssh_keys import choose_public_key
 from .hardware import describe_inventory, eligible_disks, machine_hardware, probe
-from .software import SoftwareCatalog, choose_software
+from .software import SoftwareCatalog, choose_software, supports_packages
 from .tui import Section, TerminalMenus, choose_section
 
 
@@ -109,24 +111,31 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
         m["hardware"] = machine_hardware(inventory)
         m["profile"] = advice["profile"]
         m["performance"]["cpu_governor"] = advice["cpu_governor"]
+        if sectioned:
+            m["devices"]["bluetooth"] = bool(inventory.get("bluetooth_detected"))
         m["boot_mode"] = inventory["boot_mode"] if inventory["boot_mode"] in ("bios", "uefi") else "bios"
     recommended_governor = m["performance"]["cpu_governor"]
 
     def choose_role():
-        return select("Роля на машината:", [
-            ("office", "Офис — пълен локален десктоп"),
-            ("hybrid", "Офис + RDP thin client"),
-            ("thin", "Киоск — само отдалечени връзки"),
-        ], m["role"])
+        if sectioned and inventory:
+            terminal.details = (f'{inventory["cpu"]} · {inventory["memory_mib"]} MiB RAM · {m["boot_mode"].upper()}\n'
+                                f'Подходящи дискове · {len(disks)}\nПрепоръчан профил · {advice["profile"]}')
+        try:
+            return select("Роля на машината:", [
+                ("office", "Офис — пълен локален десктоп"),
+                ("hybrid", "Офис + RDP thin client"),
+                ("thin", "Киоск — само отдалечени връзки"),
+            ], m["role"])
+        finally:
+            terminal.details = ""
 
     def choose_profile():
         if m["role"] != "thin":
-            previous = m["profile"]
             m["profile"] = select("Начален профил (пакетите остават избираеми):", [
                 ("light", "Light — Firefox ESR, LibreOffice, PDF Arranger"),
                 ("standard", "Standard — същите + Xournal++ за PDF бележки"),
             ], m["profile"])
-            if not sectioned or previous != m["profile"]:
+            if not sectioned:
                 m["apps"]["pdf_editor"] = "pdfarranger" if m["profile"] == "light" else "both"
 
     def devices():
@@ -150,7 +159,7 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
 
     disks = eligible_disks(inventory) if inventory else []
 
-    def machine():
+    def disk():
         if disks:
             choices = [(d["by_id"][0], f'{d["model"]} | {d["size_bytes"] / 2**30:.1f} GiB | {"HDD" if d["rotational"] else "SSD/flash"} | {d["by_id"][0]}') for d in disks]
             m["disk"] = select("Вътрешен диск (сега НЕ се форматира):", choices, m["disk"] or choices[0][0])
@@ -166,10 +175,11 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
             print(f"Rescue работи в {'UEFI' if probed_boot == 'uefi' else 'Legacy BIOS'}; използваме {label}.")
         else:
             m["boot_mode"] = select("Начин на зареждане:", [("bios", "Legacy BIOS — GRUB"), ("uefi", "UEFI — systemd-boot")], m["boot_mode"])
+    def user():
         m["hostname"] = field("Име на компютъра:", m["hostname"], key="hostname")
         m["user"]["name"] = field("Потребителско име за вход (латиница):", m["user"]["name"], "user", "name")
         m["user"]["full_name"] = field("Име за показване (може на кирилица):", m["user"]["full_name"], "user", "full_name")
-        m["user"]["email"] = field("E-mail (незадължителен, само метаданни):", section="user", key="email")
+        m["user"]["email"] = field("E-mail (незадължителен, само метаданни):", m["user"]["email"], "user", "email")
 
     def programs():
         if m["role"] != "thin":
@@ -212,10 +222,6 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
     def connections():
         if m["role"] != "office":
             from .thin_client import choose as choose_thin
-            if sectioned:
-                # The existing wizard asks for profiles from the start. Reuse its
-                # field defaults when revisiting, without appending duplicate entries.
-                m["thin_client"] = copy.deepcopy(DEFAULTS["thin_client"])
             choose_thin(m, q, ask)
             from .remote_support import choose as choose_support
             choose_support(m, q, ask)
@@ -280,20 +286,23 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
         # tools. The dashboard can accept them without replaying related prompts.
         if m["profile"] == "standard":
             m["apps"]["pdf_editor"] = "both"
-        def hardware_and_language():
-            devices()
-            desktop()
+        from .remote_support import choose as choose_support
+        from .thin_client import edit_connections
 
         return install_sections(m, dest, q, inventory, disks, choose_role, {
-            "profile": choose_profile, "devices": hardware_and_language, "machine": machine,
-            "programs": programs, "extras": extras, "fonts": fonts, "comma": temporary_apps,
-            "connections": connections, "network": network, "access": access,
+            "profile": choose_profile, "devices": lambda: edit_hardware(m, terminal),
+            "machine": disk, "user": user,
+            "desktop": lambda: edit_desktop(m, terminal),
+            "comma": temporary_apps, "files": lambda: edit_files(m, terminal), "access": access,
+            "connections": lambda: edit_connections(m, terminal),
+            "support": lambda: choose_support(m, terminal, ask),
         }, ask, source=source, generate_passwords=args.generate_passwords)
 
     m["role"] = choose_role()
     choose_profile()
     devices()
-    machine()
+    disk()
+    user()
     programs()
     if m["role"] != "thin":
         extras()
@@ -329,6 +338,7 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
     access_selected = False
     connections_selected = False
     generated = False
+    revision = Revision(source) if source else None
     saved = menus.answers.get(snapshot_key)
     if isinstance(saved, dict) and isinstance(saved.get("machine"), dict):
         stored = saved["machine"]
@@ -360,21 +370,31 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
                 connections_selected = has_connections
                 generated = saved.get("generated") is True
                 machine.update(restored)
+                if override := saved.get("revision"):
+                    try:
+                        revision = Revision(public_revision(override))
+                    except (ConfigError, AttributeError):
+                        pass
     generated = generated or generate_passwords
     previous_role = machine["role"]
     machine["role"] = choose_role()
     if machine["role"] != previous_role:
         machine["thin_client"] = copy.deepcopy(DEFAULTS["thin_client"])
+        if machine["role"] == "thin":
+            machine["thin_client"]["startup"] = "menu"
         connections_selected = False
 
     def checkpoint():
         menus.remember(snapshot_key, {
             "machine": copy.deepcopy(machine), "access": access_selected,
             "connections": connections_selected, "generated": generated,
+            "revision": (revision.source.rsplit("/", 1)[-1]
+                         if revision and revision.source != source else None),
         })
 
     page = "review"
     message = ""
+    catalog_support = {}
     checkpoint()
     while True:
         role = machine["role"]
@@ -386,12 +406,14 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
         if role != "office" and not connections_selected:
             missing.append("отдалечена връзка")
         sections = [
-            Section("role", "Роля и профил", f"{roles[role]} · {'Openbox' if role == 'thin' else machine['profile']}"),
-            Section("machine", "Машина и диск",
-                    f"{machine['hostname']} · {machine['boot_mode'].upper()} · {machine['disk'] or 'избери диск'}"),
-            Section("access", "Администраторски достъп", "SSH и пароли за вход" if access_selected else "Задължителен избор · SSH или локален достъп"),
-            Section("devices", "Хардуер и език", f"{machine['performance']['cpu_governor']} · BG {machine['keyboard']['bulgarian']}"),
-            Section("network", "Мрежа и споделяне", "VPN" if role == "thin" else f"Windows Workgroup · {machine['sharing']['workgroup']}"),
+            Section("system", "Система", revision.source if revision else "Ревизията на помощника"),
+            Section("machine", "Компютър и диск" if machine["disk"] else "! Компютър и диск",
+                    f"{machine['boot_mode'].upper()} · {machine['disk'] or 'избери диск'}"),
+            Section("user", "Потребител", f"{machine['hostname']} · {machine['user']['name']}"),
+            Section("access", "Администраторски достъп" if access_selected else "! Администраторски достъп",
+                    ("SSH с ключ" if machine["admin"]["ssh_public_key"] else "Само локален достъп")
+                    if access_selected else "Избери SSH или локален достъп"),
+            Section("desktop", "Работна среда", f"US + BG · {machine['keyboard']['bulgarian']}"),
         ]
         if role != "thin":
             packages = machine["apps"]["extra"] + machine["apps"]["packages"]
@@ -399,14 +421,18 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
             if machine["apps"]["artcraft"]:
                 office = "ArtCraft" if office == "none" else f"{office} + ArtCraft"
             sections.extend([
-                Section("programs", "Основни приложения", f"{machine['apps']['browser']} · {office}"),
-                Section("extras", "Допълнителни програми", ", ".join(packages) or "Търсене в каталога"),
-                Section("fonts", "Шрифтове", "Carlito, Caladea и Microsoft Core Fonts"),
-                Section("comma", "Временни програми", "Comma · " + ("включен" if machine["tools"]["comma"] else "изключен")),
+                Section("programs", "Приложения", f"{machine['apps']['browser']} · {office}"
+                        + (f"\nДопълнителни · {', '.join(packages)}" if packages else "")),
             ])
+        sections.append(Section("files", "Файлове и мрежа" if role != "thin" else "Мрежа",
+                                "Синхронизация, споделяне и VPN" if role != "thin" else "VPN"))
         if role != "office":
-            sections.append(Section("connections", "Отдалечени връзки",
-                                    "Профили и RustDesk" if connections_selected else "Задължителен избор · добави връзка"))
+            sections.append(Section("connections", "Отдалечени връзки" if connections_selected else "! Отдалечени връзки",
+                                    "Профили за отдалечена работа" if connections_selected else "Добави връзка"))
+        sections.extend([
+            Section("support", "Отдалечена поддръжка", f"RustDesk · {machine['remote_support']['mode']}"),
+            Section("advanced", "Разширени", "Хардуер, профил и временни приложения"),
+        ])
         sections.append(Section("review", "Преглед", "Попълни " + ", ".join(missing) if missing else "Готово за преглед и build"))
         if page == "review" and missing:
             page = "machine" if "диск" in missing else "access" if not access_selected else "connections"
@@ -426,7 +452,20 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
             except ConfigError as error:
                 message = str(error)
                 continue
-            menus.q.details = installation_report(plan, dest, source)
+            menus.q.details = installation_report(plan, dest)
+            if revision:
+                try:
+                    catalog = SoftwareCatalog(revision.source)
+                    if role != "thin" and plan["apps"]["packages"]:
+                        if revision.source not in catalog_support:
+                            catalog_support[revision.source] = supports_packages(revision.source)
+                        if not catalog_support[revision.source]:
+                            raise ConfigError("Избраната ревизия не поддържа пакети от търсенето. Смени я в „Система“ или махни тези пакети.")
+                        catalog.check_packages(plan["apps"]["packages"])
+                except ConfigError as error:
+                    message = str(error)
+                    continue
+                menus.q.details += "\n" + revision_report(revision, plan)
             try:
                 prepare_build = ask(menus.q.confirm(
                     "Да запазя конфигурацията и да подготвя build? Изтриването се потвърждава отделно.",
@@ -435,29 +474,52 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
             except Cancelled:
                 prepare_build = False
             if prepare_build:
-                return plan, dest, generated
+                return plan, dest, generated, revision.source if revision else None
             continue
         before = copy.deepcopy(machine)
         previous_answers = copy.deepcopy(menus.answers)
         try:
-            if page == "role":
-                machine["role"] = choose_role()
-                editors["profile"]()
-                if machine["role"] != role:
-                    machine["thin_client"] = copy.deepcopy(DEFAULTS["thin_client"])
-                    connections_selected = False
+            if page == "system":
+                system = [
+                    Section("info", "Избрана база и версии", "Виж точните версии на избраните приложения."),
+                    Section("custom", "Посочи точна Git ревизия", "Пълният идентификатор на Nix2office."),
+                ]
+                if revision and revision.source != source:
+                    system.append(Section("reset", "Върни ревизията на помощника"))
+                action = choose_section("Система", "Ревизията определя каталога и build-а.", system)
+                if action == "info" and revision:
+                    menus.q.notice(revision_report(revision, machine))
+                    menus.q.confirm("Върни се към секциите", default=True).ask()
+                elif action == "reset":
+                    revision = Revision(source)
+                elif action == "custom":
+                    if new_source := pick_explicit_revision(menus.q):
+                        candidate = Revision(new_source)
+                        message = f"Избрана системна база · {candidate.base}"
+                        revision = candidate
+            elif page == "programs":
+                catalog = SoftwareCatalog(revision.source) if revision else None
+                edit_applications(machine, menus.q, lambda: choose_software(machine, menus.q, catalog))
+            elif page == "advanced":
+                action = choose_section("Разширени", "Настройки по избор.", [
+                    Section("devices", "Хардуер и оптимизации"),
+                    *([Section("profile", "Хардуерен профил"), Section("comma", "Временни програми")]
+                      if role != "thin" else []),
+                ])
+                if action:
+                    editors[action]()
             else:
                 result = editors[page]()
                 if page == "access":
                     generated = result
                     access_selected = True
                 elif page == "connections":
-                    connections_selected = True
-        except Cancelled:
+                    connections_selected = connections_selected or result
+        except (Cancelled, ConfigError) as error:
             machine.clear()
             machine.update(before)
             menus.answers = previous_answers
             checkpoint()
-            message = "Секцията е затворена. Потвърдените настройки са запазени."
+            message = str(error) or "Секцията е затворена. Потвърдените настройки са запазени."
         else:
             checkpoint()

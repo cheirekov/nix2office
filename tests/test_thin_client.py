@@ -4,11 +4,13 @@ import sys
 from pathlib import Path
 import tomllib
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from nix2office.config import DEFAULTS, ConfigError, dump_machine, validate_machine
-from nix2office.thin_client import parse_remote_apps
+from nix2office.thin_client import edit_connections, parse_remote_apps
 
 
 def machine(role="office", thin=None):
@@ -19,6 +21,34 @@ def machine(role="office", thin=None):
 
 
 class ThinClientTests(unittest.TestCase):
+    def test_new_kiosk_rdp_profile_does_not_redirect_smartcard_without_kep(self):
+        deployment = machine("thin", {**DEFAULTS["thin_client"]})
+        from copy import deepcopy
+        deployment = deepcopy(deployment)
+        values = iter(("office", "windows.example.test", "nemo"))
+        q = SimpleNamespace(text=lambda *args, **kwargs: SimpleNamespace(ask=lambda: next(values)))
+        with patch("nix2office.thin_client.choose_section",
+                   side_effect=["profiles:new", "name", "host", "user", "save", "done"]):
+            self.assertTrue(edit_connections(deployment, q))
+        self.assertNotIn("smartcard", deployment["thin_client"]["redirect"])
+        self.assertTrue(deployment["thin_client"]["fullscreen"])
+
+    def test_edit_one_rdp_host_keeps_other_profiles_and_session_settings(self):
+        primary = {"name": "accounts", "host": "rdp1.example.test", "user": "demo", "port": 3390,
+                   "remote_apps": ["WINWORD.EXE"]}
+        secondary = {"name": "shop", "host": "rdp2.example.test", "user": "demo"}
+        deployment = validate_machine(machine("thin", {
+            "profiles": [primary, secondary], "credentials": "sops",
+            "startup": "auto", "startup_profile": "accounts", "unicode_keyboard": True, "gfx": "rfx",
+        }))
+        expected = {**deployment["thin_client"], "profiles": [
+            {**primary, "host": "replacement.example.test"}, dict(secondary),
+        ]}
+        q = SimpleNamespace(text=lambda *args, **kwargs: SimpleNamespace(ask=lambda: "replacement.example.test"))
+        with patch("nix2office.thin_client.choose_section", side_effect=["profiles:0", "host", "save", "done"]):
+            self.assertTrue(edit_connections(deployment, q))
+        self.assertEqual(deployment["thin_client"], expected)
+
     def test_default_role_is_office_and_no_profiles(self):
         m = validate_machine({"disk": "/dev/disk/by-id/ata-EXAMPLE"})
         self.assertEqual(m["role"], "office")
