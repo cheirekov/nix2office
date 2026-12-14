@@ -291,7 +291,6 @@ in
       "udev.log_level=3"
     ];
     boot.consoleLogLevel = lib.mkIf cfg.bootSplash.enable 3;
-    boot.initrd.verbose = lib.mkIf cfg.bootSplash.enable false;
     nix.settings.experimental-features = [
       "nix-command"
       "flakes"
@@ -544,6 +543,7 @@ in
           "facetimehd-firmware"
         ]
       );
+
     environment.systemPackages =
       (with pkgs; [
         pavucontrol

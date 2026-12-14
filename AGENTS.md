@@ -35,8 +35,12 @@ nix fmt -- --check flake.nix modules/*.nix home/*.nix lib/*.nix packages/*.nix e
 ```
 
 The apps are `nix run .#configure`, `.#install`, `.#maintain`, `.#diagnose` and
-`.#measure`. Pass `--option builders ''` to keep builds local. Preserve the
-existing pins and the separate comma nixpkgs.
+`.#measure`. Keep the quick checks above local with `--option builders ''` for
+CI parity. For heavy builds (the NixOS system, `.#install`, or any build expected
+to run long), route through the `nix-build-router` skill instead of forcing a
+local build. It estimates cache coverage and build time, builds locally under a
+threshold, and asks before using an ephemeral remote builder from
+`nix-aws-build-infra`. Preserve the existing pins and the separate comma nixpkgs.
 
 ## Verify time-sensitive facts
 
@@ -90,5 +94,7 @@ checkout facts distinct from user-confirmed live tests.
 
 ## Useful skills
 
-`nix-toolbox` gives reproducible checks and devShell parity. `ssh-yubikey` handles
-remote access. `project-evidence-context` resumes work with prior decisions.
+`nix-toolbox` gives reproducible checks and devShell parity. `nix-build-router`
+routes heavy builds between local and the `nix-aws-build-infra` remote builders
+with operator approval. `ssh-yubikey` handles remote access.
+`project-evidence-context` resumes work with prior decisions.

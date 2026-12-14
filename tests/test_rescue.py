@@ -47,7 +47,7 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class RescueBoundaries(unittest.TestCase):
-    def simulate(self, confirms, typed='wrong-disk', failure=False, fresh=False, install_failure=None):
+    def simulate(self, confirms, typed='wrong-disk', failure=False, fresh=False, install_failure=None, *, dashboard=False):
         private = tempfile.TemporaryDirectory()
         self.addCleanup(private.cleanup)
         destination = Path(private.name) / '.deployment'
@@ -55,8 +55,9 @@ class RescueBoundaries(unittest.TestCase):
         (destination / 'machine.toml').touch()
         args = SimpleNamespace(config=None, update=False, check=False, probe=False, recommend=False,
             hardware_json=None, ssh_socket=None, ssh_config=None, target='192.0.2.10', output=destination,
-            resume=not fresh, prepared=fresh, project=Path('/tmp'), source=None)
+            resume=not (fresh or dashboard), prepared=fresh and not dashboard, project=Path('/tmp'), source=None)
         machine = validate_machine({'disk':'/dev/disk/by-id/ata-EXAMPLE'})
+        inventory = parse_probe(inventory_text())
         calls = []
         def execute(command, **kwargs):
             calls.append(command)
@@ -72,6 +73,9 @@ class RescueBoundaries(unittest.TestCase):
         with patch('questionary.confirm') as confirm, patch('questionary.text') as text, \
              patch.object(rescue,'check_destination'), patch.object(rescue,'pinned_source',return_value='github:owner/repo/'+'a'*40), \
              patch.object(rescue,'load_machine',return_value=machine), \
+             patch.object(rescue,'probe',return_value=inventory), \
+             patch.object(rescue,'wizard',return_value=(machine,destination,False)) as wizard, \
+             patch.object(rescue,'prepare',return_value=destination), \
              patch.object(rescue.subprocess,'run',side_effect=execute), \
              patch.object(rescue.subprocess,'check_output',return_value='SHA256:EXAMPLE'):
             confirm.return_value.ask.side_effect = confirms
@@ -80,6 +84,10 @@ class RescueBoundaries(unittest.TestCase):
                 rescue.install(args)
             except (Cancelled,subprocess.CalledProcessError):
                 pass
+        if dashboard:
+            wizard.assert_called_once()
+            self.assertTrue(wizard.call_args.kwargs['sectioned'])
+            self.assertIs(wizard.call_args.kwargs['inventory'], inventory)
         return calls
 
     def test_unconfirmed_host_never_authenticates_or_builds(self):
@@ -100,6 +108,12 @@ class RescueBoundaries(unittest.TestCase):
 
     def test_wrong_disk_confirmation_never_executes(self):
         calls=self.simulate([True,True])
+        self.assertFalse(any('--execute' in c for c in calls))
+
+    def test_fresh_dashboard_still_requires_exact_disk_confirmation(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            calls = self.simulate([True, True], dashboard=True)
+        self.assertTrue(any(c[0] == 'nix' for c in calls))
         self.assertFalse(any('--execute' in c for c in calls))
 
     def test_resume_never_loses_resume_flag_and_reboot_is_optional(self):

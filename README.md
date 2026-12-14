@@ -1,6 +1,6 @@
 # Nix2office
 
-A lightweight NixOS 26.05 office desktop for users accustomed to Windows.
+A lightweight NixOS 26.11 office desktop for users accustomed to Windows.
 The default profile uses Bulgarian, XFCE/Xorg, a bottom taskbar and application
 menu, Firefox ESR, LibreOffice with a tabbed toolbar, PDF tools, network printing
 and scanning, and the Nextcloud desktop sync client.
@@ -63,6 +63,11 @@ Office and Hybrid share a software catalog in the installer and in
 `#maintain --edit`. The catalog offers curated applications and searches the
 selected system revision of nixpkgs. Additional attributes are recorded under
 `[apps].packages` in the private `machine.toml`.
+
+The installer and maintenance use the same terminal navigation. Open a section
+with the arrow keys or Tab and Enter, then review the plan. For a package-only
+edit, open **Програми** and then **Преглед и build**. Use **Обновяване** to
+choose a different system revision.
 
 From the administrative directory containing `.deployment`:
 
