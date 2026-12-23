@@ -119,9 +119,9 @@ def collect_passwords(user, generate=False, *, menus=None):
     return {name: prompt_password(name, menus=menus) for name in (user, "admin")}
 
 
-def _flake(source):
+def _flake(source, nixpkgs=None):
     source_nix = json.dumps(source)
-    return '''{
+    content = '''{
   description = "Private Nix2office deployment";
   inputs.nix2office.url = SOURCE;
   inputs.nixpkgs.follows = "nix2office/nixpkgs";
@@ -158,6 +158,10 @@ def _flake(source):
     };
 }
 '''.replace("SOURCE", source_nix)
+    if nixpkgs:
+        from .system_updates import pin_system
+        content = pin_system(content, nixpkgs)
+    return content
 
 
 def _host(user):
@@ -202,15 +206,20 @@ def prepare_rdp_secret(machine, dest, *, menus=None):
     run('git', '-C', str(dest), 'add', 'rdp.yaml')
 
 
-def prepare(machine, dest, source, generate_passwords=False, update=False, *, catalog=None, menus=None):
+def prepare(machine, dest, source, generate_passwords=False, update=False, *, catalog=None, menus=None, nixpkgs=None):
     m = validate_machine(machine)
     dest = check_destination(dest, update)
+    flake_path = dest / "flake.nix"
+    if update and nixpkgs is None and flake_path.is_file():
+        from .system_updates import system_pin
+        nixpkgs = system_pin(flake_path.read_text(encoding="utf-8"))
+    flake_content = _flake(source, nixpkgs)
     if m["apps"]["upstream_pins"]:
         from .upstream import require_upstream_pins
         require_upstream_pins(source, m["apps"]["upstream_pins"])
     if m["role"] != "thin" and m["apps"]["packages"]:
         from .software import SoftwareCatalog
-        (catalog or SoftwareCatalog(source)).check_packages(m["apps"]["packages"])
+        (catalog or SoftwareCatalog(source, nixpkgs)).check_packages(m["apps"]["packages"])
     for command in (("git",) if update else ("git", "age-keygen", "sops", "mkpasswd")):
         if not shutil.which(command):
             raise PreparationError(f"Missing {command}; use nix run .#configure or nix develop.")
@@ -221,7 +230,7 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
         prepare_rustdesk_secret(m, dest, menus=menus)
         prepare_rdp_secret(m, dest, menus=menus)
         _write(dest / "machine.toml", dump_machine(m))
-        _write(dest / "flake.nix", _flake(source))
+        _write(flake_path, flake_content)
         return dest
     # All validation and overwrite checks precede prompts, key generation and writes.
     passwords = collect_passwords(m["user"]["name"], generate_passwords, menus=menus)
@@ -245,7 +254,7 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
         _write(dest / ".gitignore", "keys/\ncredentials.json\nresult*\n*.log\n*.nar*\n*.sock\nknown_hosts\n__pycache__/\n")
         _write(dest / "machine.toml", dump_machine(m))
         _write(dest / "host.nix", _host(m["user"]["name"]))
-        _write(dest / "flake.nix", _flake(source))
+        _write(flake_path, flake_content)
         _write(dest / ".nix2office.json", json.dumps({"version": 1, "user": m["user"]["name"]}) + "\n")
         _write(dest / "README.md", f'''# Private deployment: {m["hostname"]}
 

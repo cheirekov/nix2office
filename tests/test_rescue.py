@@ -86,6 +86,7 @@ class RescueBoundaries(unittest.TestCase):
             return subprocess.CompletedProcess(command,0,stdout='192.0.2.10 ssh-ed25519 AAAA\n')
         with patch('questionary.confirm') as confirm, patch('questionary.text') as text, \
              patch('questionary.select') as select, patch.object(rescue, 'checked_update', return_value=updates), \
+             patch.object(rescue, 'check_system_update', return_value=(None, None, 'nixos-26.11')), \
              patch.object(rescue,'check_destination'), patch.object(rescue,'pinned_source',return_value=old_source), \
              patch.object(rescue,'load_machine',return_value=machine), \
              patch.object(rescue,'probe',return_value=inventory), \
@@ -113,7 +114,7 @@ class RescueBoundaries(unittest.TestCase):
         if choose_newer:
             self.assertEqual(wizard.call_args.args[1], new_source)
             self.assertEqual(select.call_args.kwargs['default'], old_source)
-            self.assertIn("2026-12-20 (bbbbbbbbbbbb)", [choice.title for choice in select.call_args.kwargs['choices']][1])
+            self.assertIn("Проверен Nix2office · bbbbbbbbbbbb", [choice.title for choice in select.call_args.kwargs['choices']][1])
         return calls
 
     def test_unconfirmed_host_never_authenticates_or_builds(self):

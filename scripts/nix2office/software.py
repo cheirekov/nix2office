@@ -40,6 +40,9 @@ def input_node(lock, node, key):
 
 def locked_nixpkgs(lock, *, deployment=False):
     try:
+        explicit = lock["nodes"][lock["root"]]["inputs"].get("nixpkgs")
+        if deployment and isinstance(explicit, str):
+            return locked_nixpkgs(lock)
         node = input_node(lock, lock["root"], "nix2office") if deployment else lock["root"]
         record = lock["nodes"][input_node(lock, node, "nixpkgs")]["locked"]
         if record["type"] == "github":
@@ -74,12 +77,13 @@ def supports_packages(source):
 
 
 class SoftwareCatalog:
-    def __init__(self, source):
+    def __init__(self, source, nixpkgs=None):
         self.source = source
+        self.nixpkgs_override = nixpkgs
 
     @cached_property
     def nixpkgs(self):
-        return locked_nixpkgs(nix_json(["flake", "metadata", "--json", self.source]).get("locks", {}))
+        return self.nixpkgs_override or locked_nixpkgs(nix_json(["flake", "metadata", "--json", self.source]).get("locks", {}))
 
     def search(self, query):
         words = query.casefold().split()
