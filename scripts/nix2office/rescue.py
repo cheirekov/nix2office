@@ -13,7 +13,7 @@ from .config import ConfigError, load_machine
 from .deployment import PreparationError, check_destination, pinned_source, prepare
 from .hardware import probe
 from .revisions import checked_update
-from .tui import TerminalMenus
+from .tui import INSTALL_PROGRESS_PREFIX, TerminalMenus
 from .wizard import Cancelled, wizard
 
 
@@ -165,9 +165,27 @@ def install(args):
             q.details = f"{action}: {disk} на {host} → {hostname}"
             if ask(q.text("За потвърждение въведи целия /dev/disk/by-id/... път:")) != disk:
                 raise Cancelled
+            transfer_receipt = ""
             with q.operation("Инсталиране на " + hostname) as screen:
-                screen.run(command + ["--execute", "--format-marker", str(format_marker)])
+                def progress(line):
+                    nonlocal transfer_receipt
+                    if not line.startswith(INSTALL_PROGRESS_PREFIX):
+                        return False
+                    kind, _, message = line[len(INSTALL_PROGRESS_PREFIX):].partition("\t")
+                    if kind == "transfer":
+                        transfer_receipt = message
+                        screen.status(message)
+                    elif kind == "stage":
+                        screen.status("\n".join(filter(None, (message, transfer_receipt))))
+                    else:
+                        return False
+                    return True
+
+                screen.run(command + ["--execute", "--format-marker", str(format_marker), "--dashboard-progress"],
+                           on_line=progress)
             result = f"Инсталирано: {hostname}\nИзбери вътрешния SSD от boot менюто."
+            if transfer_receipt:
+                result += "\n" + transfer_receipt
             q.section = "Инсталирано успешно"
             q.details = result
             if q.confirm(f"Да рестартирам ли {hostname}?", default=False).ask() is True:

@@ -44,8 +44,10 @@ From a private working directory on the administrative Linux computer:
 nix run --refresh --option builders '' github:cheirekov/nix2office#install
 ```
 
-Enter the rescue IP, compare its SSH fingerprint on the console, enter the rescue
-password, and follow the hardware/settings menus. The wizard builds locally,
+For a fresh installation, the wizard offers newer revisions that passed CI on
+`main` when available. They are shown by commit date with a short SHA in
+parentheses. Then enter the rescue IP, compare its SSH fingerprint on the console,
+enter the rescue password, and follow the hardware/settings menus. The wizard builds locally,
 checks the disk, then asks permission and requires the full disk ID before erasing.
 `--prepared` reuses a saved deployment for a new installation; `--resume` continues
 an interrupted installation on an already mounted target without formatting.
@@ -66,8 +68,11 @@ selected system revision of nixpkgs. Additional attributes are recorded under
 
 The installer and maintenance use the same terminal navigation. Open a section
 with the arrow keys or Tab and Enter, then review the plan. For a package-only
-edit, open **Програми** and then **Преглед и build**. Use **Обновяване** to
-choose a different system revision.
+edit, open **Приложения** and then **Преглед и build**. **Обновяване** lists
+recent verified system revisions by date and short SHA, including earlier
+revisions for explicit selection. It also checks for new releases of enabled
+ArtCraft and DriveCraft packages. The shared review shows old and new versions.
+Confirmation saves the selected upstream versions and archive hashes per deployment.
 
 From the administrative directory containing `.deployment`:
 

@@ -13,7 +13,7 @@ from prompt_toolkit.output import DummyOutput
 from prompt_toolkit.output.vt100 import Vt100_Output
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from nix2office.tui import OperationScreen, Section, TerminalMenus, choose_section, copy_with_progress, dashboard_session
+from nix2office.tui import INSTALL_PROGRESS_PREFIX, OperationScreen, Section, TerminalMenus, choose_section, copy_with_progress, dashboard_session
 
 
 class DashboardTests(unittest.TestCase):
@@ -44,6 +44,27 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(count, len(source))
         self.assertEqual(target.getvalue(), source)
         self.assertIn("MiB/s", messages[-1])
+
+    def test_subprocess_progress_updates_status_inside_dashboard(self):
+        screen = StringIO()
+        terminal = Vt100_Output(screen, lambda: Size(15, 80), term="xterm")
+        status = "Прехвърляне към SSD · 26.1 MiB · 7.3 MiB/s"
+        line = INSTALL_PROGRESS_PREFIX + "stage\t" + status
+        with create_pipe_input() as keys, create_app_session(input=keys, output=terminal), dashboard_session():
+            menus = TerminalMenus(questionary, "Първа инсталация")
+            with menus.operation("Инсталиране") as operation:
+                def progress(message):
+                    if message == line:
+                        operation.status(status)
+                        return True
+                    return False
+                operation.run([sys.executable, "-c", f"print({line!r}); print('nixos-install output')"],
+                              on_line=progress)
+        self.assertIn(status, screen.getvalue())
+        self.assertNotIn(INSTALL_PROGRESS_PREFIX, screen.getvalue())
+        self.assertIn("nixos-install output", menus.details)
+        self.assertEqual(screen.getvalue().count("\x1b[?1049h"), 1)
+        self.assertEqual(screen.getvalue().count("\x1b[?1049l"), 1)
 
     def test_transfer_status_wraps_at_console_size(self):
         terminal = DummyOutput()
