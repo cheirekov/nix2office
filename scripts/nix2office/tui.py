@@ -15,6 +15,7 @@ SCREEN_STYLE = {
     "detail-title": "bold",
 }
 ANSI_SEQUENCE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+INSTALL_PROGRESS_PREFIX = "nix2office-install\t"
 
 
 def plain_output(text):
@@ -213,7 +214,7 @@ class OperationScreen:
         self.message = message
         self.draw(force=True)
 
-    def run(self, command, **kwargs):
+    def run(self, command, *, on_line=None, **kwargs):
         if kwargs.get("capture_output"):
             if "input" not in kwargs:
                 kwargs.setdefault("stdin", subprocess.DEVNULL)
@@ -226,8 +227,10 @@ class OperationScreen:
                               text=True, errors="replace", stdin=subprocess.DEVNULL) as process:
             try:
                 for line in process.stdout:
-                    self.lines.append(plain_output(line.rstrip()))
-                    self.draw()
+                    line = plain_output(line.rstrip())
+                    if on_line is None or not on_line(line):
+                        self.lines.append(line)
+                        self.draw()
                 code = process.wait()
             except BaseException:
                 process.terminate()

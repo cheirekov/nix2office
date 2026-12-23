@@ -16,6 +16,7 @@ from nix2office.config import ConfigError, validate_machine
 from nix2office.hardware import parse_probe, recommendation
 from nix2office.revisions import RevisionOption, UpdateCheck
 from nix2office.ssh_keys import fingerprint
+from nix2office.tui import INSTALL_PROGRESS_PREFIX
 from nix2office.wizard import Cancelled
 from tests.test_assistant import inventory_text
 
@@ -49,7 +50,7 @@ class DiscoveryTests(unittest.TestCase):
 
 class RescueBoundaries(unittest.TestCase):
     def simulate(self, confirms, typed='wrong-disk', failure=False, fresh=False, install_failure=None, *,
-                 dashboard=False, choose_newer=False):
+                 dashboard=False, choose_newer=False, transfer_receipt=None):
         private = tempfile.TemporaryDirectory()
         self.addCleanup(private.cleanup)
         destination = Path(private.name) / '.deployment'
@@ -65,6 +66,7 @@ class RescueBoundaries(unittest.TestCase):
         updates = UpdateCheck('Проверено обновяване', new_source if newer else None, newer)
         inventory = parse_probe(inventory_text())
         calls = []
+        statuses = []
         def execute(command, **kwargs):
             calls.append(command)
             if failure and 'sudo -n true' in command[-1]:
@@ -75,6 +77,12 @@ class RescueBoundaries(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, command)
             if '--resume' in command and install_failure == 'unmounted':
                 raise subprocess.CalledProcessError(1, command)
+            if '--execute' in command and transfer_receipt:
+                emit = kwargs['on_line']
+                self.assertFalse(emit('nixos-install output'))
+                self.assertTrue(emit(INSTALL_PROGRESS_PREFIX + 'stage\tПрехвърляне към SSD · 5.0 MiB/s'))
+                self.assertTrue(emit(INSTALL_PROGRESS_PREFIX + 'transfer\t' + transfer_receipt))
+                self.assertTrue(emit(INSTALL_PROGRESS_PREFIX + 'stage\tИнсталиране на bootloader-а…'))
             return subprocess.CompletedProcess(command,0,stdout='192.0.2.10 ssh-ed25519 AAAA\n')
         with patch('questionary.confirm') as confirm, patch('questionary.text') as text, \
              patch('questionary.select') as select, patch.object(rescue, 'checked_update', return_value=updates), \
@@ -86,7 +94,7 @@ class RescueBoundaries(unittest.TestCase):
              patch.object(rescue.subprocess,'run',side_effect=execute), \
              patch.object(rescue.subprocess,'check_output',return_value='SHA256:EXAMPLE'), \
              patch.object(rescue.TerminalMenus, 'operation',
-                          side_effect=lambda title: contextlib.nullcontext(SimpleNamespace(run=execute, status=lambda msg: None))), \
+                          side_effect=lambda title: contextlib.nullcontext(SimpleNamespace(run=execute, status=statuses.append))), \
              patch.object(rescue.TerminalMenus, 'result') as result:
             confirm.return_value.ask.side_effect = confirms
             text.return_value.ask.return_value = typed
@@ -96,6 +104,7 @@ class RescueBoundaries(unittest.TestCase):
             except (Cancelled,subprocess.CalledProcessError):
                 pass
         self.details = result.call_args.args[1] if result.called else ""
+        self.statuses = statuses
         if dashboard:
             wizard.assert_called_once()
             self.assertTrue(wizard.call_args.kwargs['sectioned'])
@@ -137,6 +146,18 @@ class RescueBoundaries(unittest.TestCase):
         calls = self.simulate([True, False], dashboard=True, choose_newer=True)
         self.assertTrue(any(c[0] == 'nix' for c in calls))
         self.assertFalse(any('--execute' in c for c in calls))
+
+    def test_installer_keeps_system_transfer_visible_at_later_stages_and_result(self):
+        for summary in ("0 B · всички store paths вече са налични.",
+                        "42 store paths · 26.1 MiB (gzip) · 5.2 s."):
+            with self.subTest(summary=summary):
+                receipt = "Трансфер на системата · " + summary
+                calls = self.simulate([True, True, False], typed='/dev/disk/by-id/ata-EXAMPLE',
+                                      dashboard=True, transfer_receipt=receipt)
+                self.assertTrue(any('--dashboard-progress' in command for command in calls))
+                self.assertIn('Прехвърляне към SSD · 5.0 MiB/s', self.statuses)
+                self.assertIn('Инсталиране на bootloader-а…\n' + receipt, self.statuses)
+                self.assertIn(receipt, self.details)
 
     def test_resume_never_loses_resume_flag_and_reboot_is_optional(self):
         calls=self.simulate([True,True,False],typed='/dev/disk/by-id/ata-EXAMPLE')

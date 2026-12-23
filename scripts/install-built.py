@@ -5,9 +5,10 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 import shlex
 import subprocess
+from time import monotonic
 import tomllib
 
-from nix2office.tui import copy_with_progress
+from nix2office.tui import INSTALL_PROGRESS_PREFIX, copy_with_progress, transfer_size
 
 
 def quote(value):
@@ -23,6 +24,7 @@ p.add_argument("--execute", action="store_true", help="Actually erase and instal
 p.add_argument("--reboot", action="store_true")
 p.add_argument("--resume", action="store_true", help="Reuse the verified disk already mounted at /mnt; never format it")
 p.add_argument("--format-marker", type=Path, help=argparse.SUPPRESS)
+p.add_argument("--dashboard-progress", action="store_true", help=argparse.SUPPRESS)
 args = p.parse_args()
 deploy = args.deployment.resolve()
 system = (deploy / "result").resolve(strict=True)
@@ -80,7 +82,13 @@ if not args.execute:
     raise SystemExit(0)
 
 
-def transfer(output, target_store):
+def report_status(message, kind="stage"):
+    prefix = f"{INSTALL_PROGRESS_PREFIX}{kind}\t" if args.dashboard_progress else ""
+    print(prefix + message, flush=True)
+
+
+def transfer(output, target_store, label):
+    report_status(f"{label} · проверка за липсващи store paths…")
     paths = subprocess.check_output(["nix-store", "-qR", str(output)], text=True).splitlines()
     # A partial installation or another closure may already supply most paths.
     missing = []
@@ -90,9 +98,10 @@ def transfer(output, target_store):
                               " ".join(map(quote, paths[start:start + 128])),
                               capture_output=True, text=True).stdout.splitlines())
     if not missing:
-        print("Target already has the complete closure", flush=True)
-        return
-    print(f"Прехвърляне на {len(missing)} липсващи store paths към {target_store}", flush=True)
+        return "0 B · всички store paths вече са налични."
+    progress = f"{label} · {len(missing)} липсващи store paths"
+    report_status(progress + "…")
+    started = monotonic()
     with ExitStack() as processes:
         def start(command, **kwargs):
             process = processes.enter_context(subprocess.Popen(command, **kwargs))
@@ -106,39 +115,45 @@ def transfer(output, target_store):
                                 + quote(target_store) + " --import"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
         try:
             sent = copy_with_progress(compressor.stdout, importer.stdin,
-                                      lambda message: print(message, flush=True), interval=0.5)
+                                      lambda message: report_status(f"{progress} · {message}"), interval=0.5)
             importer.stdin.close()
         except BrokenPipeError:
             with suppress(BrokenPipeError):
                 importer.stdin.close()
             raise SystemExit("SSH прекъсна по време на прехвърлянето.") from None
-        print(f"Изпратени {sent / 2**20:.1f} MiB · изчакване на отдалечения import…", flush=True)
+        report_status(f"{progress} · {transfer_size(sent)} · изчакване на отдалечения import…")
         statuses = [importer.wait(), compressor.wait(), exporter.wait()]
         if any(statuses):
             raise SystemExit(f"Прехвърлянето спря: {statuses}")
+    elapsed = monotonic() - started
+    duration = f"{elapsed:.1f} s" if elapsed >= 1 else "под 1 s"
+    return f"{len(missing)} store paths · {transfer_size(sent)} (gzip) · {duration}."
 
 
 if not args.resume:
-    print("Transferring disk tool to the live store", flush=True)
-    transfer(disko, "/")
+    disk_transfer = transfer(disko, "/", "Прехвърляне на инструмента за диска към rescue")
+    report_status(f"Инструментът за диска е готов · {disk_transfer}")
     if args.format_marker:
         args.format_marker.touch()
-    print("Formatting the selected internal disk and mounting /mnt", flush=True)
+    report_status("Подготовка на избрания диск и монтиране на /mnt…")
     remote("sudo -n " + quote(disko))
     check_target_mounts()
+report_status("Проверка и включване на swap на целевия диск…")
 remote("set -eu; s=$(readlink -f /dev/disk/by-partlabel/disk-system-swap); "
        "d=$(readlink -f " + quote(args.disk) + "); "
        "test \"$(lsblk -dn -o PKNAME \"$s\")\" = \"$(basename \"$d\")\"; "
        "swapon --noheadings --raw --show=NAME | grep -qxF \"$s\" || sudo -n swapon \"$s\"")
-print("Streaming the system closure directly to the SSD store", flush=True)
-transfer(system, "/mnt")
+system_transfer = transfer(system, "/mnt", "Прехвърляне на системата към SSD (/mnt)")
+report_status(f"Трансфер на системата · {system_transfer}", kind="transfer")
+report_status("Подготовка на конфигурацията и проверка на системата върху SSD…")
 remote("sudo -n install -Dm600 /dev/stdin /mnt/var/lib/sops-nix/key.txt",
        input=(deploy / "keys/host.age").read_bytes())
 remote("sudo -n nix-store --store /mnt -qR " + quote(system) + " >/dev/null")
-print("Installing system and configured bootloader", flush=True)
+report_status("Инсталиране на системата и bootloader-а…")
 remote("sudo -n nixos-install --root /mnt --system " + quote(system) +
        " --no-root-password --no-channel-copy --option builders ''")
 # Establish the installed host key over the trusted live SSH connection.
+report_status("Запис на SSH ключа на инсталираната машина…")
 remote("sudo -n mkdir -p /mnt/etc/ssh; "
        "sudo -n test -e /mnt/etc/ssh/ssh_host_ed25519_key || "
        "sudo -n ssh-keygen -q -t ed25519 -N '' -f /mnt/etc/ssh/ssh_host_ed25519_key")

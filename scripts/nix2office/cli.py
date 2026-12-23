@@ -48,7 +48,10 @@ def main(legacy=False):
     try:
         if args.rescue:
             from .rescue import install
-            return install(args)
+            from .tui import dashboard_session
+
+            with dashboard_session():
+                return install(args)
         if args.resume or args.prepared:
             parser.error("--resume/--prepared require --rescue")
         if args.probe:
