@@ -76,7 +76,10 @@ in
     map (
       name:
       if name == "drivecraft" then
-        import ../packages/drivecraft.nix { inherit pkgs; }
+        import ../packages/drivecraft.nix {
+          inherit pkgs;
+          pins = apps.upstreamPins or { };
+        }
       else
         pkgs.${(builtins.fromJSON (builtins.readFile ../scripts/nix2office/catalog.json)).${name}.package}
     ) (apps.extra or [ ])
@@ -87,7 +90,12 @@ in
     else
       pkgs.lib.optional (apps.office == "onlyoffice") pkgs.onlyoffice-desktopeditors;
   artcraftPackages = pkgs.lib.optionals (apps.artcraft or false) (
-    builtins.attrValues (import ../packages/artcraft.nix { inherit pkgs; })
+    builtins.attrValues (
+      import ../packages/artcraft.nix {
+        inherit pkgs;
+        pins = apps.upstreamPins or { };
+      }
+    )
   );
   pdfPackages =
     pkgs.lib.optional (builtins.elem apps.pdfEditor [

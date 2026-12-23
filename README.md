@@ -72,14 +72,15 @@ choose a different system revision.
 From the administrative directory containing `.deployment`:
 
 ```sh
-nix run --refresh --option builders '' github:cheirekov/nix2office#maintain -- --edit
+nix run --refresh --option builders '' github:cheirekov/nix2office#maintain
 ```
 
-The helper builds locally and shows additions, removals and package version
-changes. Run it without `--edit` to keep the current selections, or pass
-`--revision REV` to choose an exact Nix2office Git revision. Remote activation
-requires `--apply`, verified SSH trust, typed hostname confirmation and the admin
-sudo password. See the [Bulgarian maintenance guide](docs/maintenance-bg.md).
+The helper shows additions, removals and package version changes before the
+local build. The build result offers an action to apply the system to the
+installed machine. Verified SSH trust, typed hostname confirmation and the
+admin sudo password are required. Transfer, activation and the optional reboot
+are shown in the same interface. See the
+[Bulgarian maintenance guide](docs/maintenance-bg.md).
 
 ## RDP thin client roles
 

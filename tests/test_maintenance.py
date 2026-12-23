@@ -7,13 +7,14 @@ import sys
 import tempfile
 import tomllib
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from nix2office import maintenance as m
 from nix2office.config import ConfigError,validate_machine
 from nix2office.deployment import _flake
+from nix2office import upstream
 
 SYSTEM='/nix/store/'+'a'*32+'-nixos-system-office1-test'
 OLD='/nix/store/'+'b'*32+'-nixos-system-office1-old'
@@ -123,6 +124,110 @@ class MaintenanceTests(unittest.TestCase):
         self.assertIn(SYSTEM,activate[0])
 
 
+class DashboardDeliveryTests(unittest.TestCase):
+    def simulate(self, *, hostname="office1", active=SYSTEM, reboot=False, receipt="Прехвърлени: 2 store paths"):
+        machine = validate_machine({"hostname": "office1", "disk": "/dev/disk/by-id/ata-EXAMPLE"})
+        commands = []
+
+        def execute(command, **kwargs):
+            commands.append(command)
+            operation = command[-1]
+            output = ""
+            if operation.endswith("hostname"):
+                output = hostname
+            elif operation == "readlink -f /run/current-system":
+                output = active if any("switch-to-configuration" in c[-1] for c in commands) else OLD
+            return subprocess.CompletedProcess(command, 0, stdout=output)
+
+        address = "192.0.2.11"
+        answers = iter([address, "", "office1"])
+        reboot_details = []
+
+        def confirm(*args, **kwargs):
+            reboot_details.append(q.details)
+            return SimpleNamespace(ask=lambda: reboot)
+
+        q = SimpleNamespace(
+            text=lambda *a, **k: SimpleNamespace(ask=lambda: next(answers)),
+            operation=lambda title: contextlib.nullcontext(SimpleNamespace(run=execute, status=lambda line: None)),
+            password=lambda *a, **k: SimpleNamespace(ask=lambda: "TEST_ONLY"),
+            confirm=confirm,
+        )
+        args = SimpleNamespace(target=None, identity=None, ssh_agent=None, socket=None)
+        with tempfile.TemporaryDirectory() as d:
+            known = Path(d) / "known_hosts"
+            original = "192.0.2.10 ssh-ed25519 TEST\n"
+            known.write_text(original)
+            with patch.object(m.os, "isatty", return_value=True), \
+                    patch.object(m, "transfer", return_value=receipt) as transfer:
+                try:
+                    result = m.apply_system(Path(SYSTEM), Path(d), machine, args, q)
+                except m.PreparationError as error:
+                    result = str(error)
+            self.reboot_details = reboot_details
+            return result, commands, known.read_text(), transfer.call_count
+
+    def test_verified_new_address_is_saved_and_reboot_is_explicit(self):
+        for reboot in (False, True):
+            with self.subTest(reboot=reboot):
+                result, commands, known, transfers = self.simulate(reboot=reboot)
+                self.assertIn("Обновено успешно", result)
+                self.assertIn("Прехвърлени: 2", result)
+                self.assertIn("HostKeyAlias=192.0.2.10", commands[0])
+                self.assertEqual(known, "192.0.2.11 ssh-ed25519 TEST\n")
+                self.assertEqual(transfers, 1)
+                self.assertEqual(any("systemctl reboot" in c[-1] for c in commands), reboot)
+
+    def test_wrong_hostname_preserves_trust_record(self):
+        result, commands, known, transfers = self.simulate(hostname="different", reboot=True)
+        self.assertIn("Името на машината не съвпада", result)
+        self.assertEqual(known, "192.0.2.10 ssh-ed25519 TEST\n")
+        self.assertEqual((len(commands), transfers), (1, 0))
+
+    def test_unverified_activation_never_reboots(self):
+        result, commands, _, transfers = self.simulate(active=OLD, reboot=True)
+        self.assertIn("Активацията може да е частична", result)
+        self.assertEqual(transfers, 1)
+        self.assertFalse(any("systemctl reboot" in c[-1] for c in commands))
+
+    def test_transfer_summary_starts_result_and_reboot_details(self):
+        for receipt in ("Трансфер: 0 B", "Трансфер: 1 store paths · 56 B (gzip) · под 1 s.",
+                        "Трансфер: 40 store paths · 24.0 MiB (gzip) · 3.0 s."):
+            with self.subTest(receipt=receipt):
+                result, _, _, _ = self.simulate(receipt=receipt)
+                self.assertTrue(result.startswith(receipt + "\n"))
+                self.assertEqual(self.reboot_details, [result])
+
+
+class TransferReceiptTests(unittest.TestCase):
+    def test_zero_transfer_has_a_receipt_without_starting_pipeline(self):
+        status = MagicMock()
+        screen = SimpleNamespace(status=status, run=MagicMock(side_effect=[
+            SimpleNamespace(stdout=SYSTEM + "\n"), SimpleNamespace(stdout=""),
+        ]))
+        with patch.object(m.subprocess, "Popen") as start:
+            receipt = m.transfer(Path(SYSTEM), ["ssh"], "TEST_ONLY", screen)
+        start.assert_not_called()
+        self.assertIn("0 B", receipt)
+        status.assert_called_with(receipt)
+
+    def test_receipt_reports_size_and_duration_even_without_a_progress_tick(self):
+        for elapsed, duration in ((0.1, "под 1 s"), (3.0, "3.0 s")):
+            with self.subTest(elapsed=elapsed):
+                screen = SimpleNamespace(status=MagicMock(), run=MagicMock(
+                    return_value=SimpleNamespace(stdout=SYSTEM + "\n")))
+                exporter, compressor, importer = [MagicMock() for _ in range(3)]
+                compressor.stdout = io.BytesIO(b"z" * 56)
+                importer.stdin = io.BytesIO()
+                for process in (exporter, compressor, importer):
+                    process.__enter__.return_value = process
+                    process.wait.return_value = 0
+                with patch.object(m.subprocess, "Popen", side_effect=[exporter, compressor, importer]), \
+                        patch.object(m, "monotonic", side_effect=[0, elapsed]):
+                    receipt = m.transfer(Path(SYSTEM), ["ssh"], "TEST_ONLY", screen)
+                self.assertEqual(receipt, f"Трансфер: 1 store paths · 56 B (gzip) · {duration}.")
+
+
 class EditTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -139,13 +244,15 @@ class EditTests(unittest.TestCase):
         self.output = io.StringIO()
 
     def edit(self, sections, answers, *, packages=True, select=None, revision=None, rustdesk=None,
-             app_fields=("catalog", None), checked=None):
+             app_fields=("catalog", None), checked=None, apply=False, helper=HELPER, previous=()):
         args = ["maintain", "--edit", "--deployment", str(self.deployment)]
         if revision:
             args += ["--revision", revision]
         responses = iter(answers)
 
         def prompt(label, **kwargs):
+            if label == "Следващо действие:":
+                return SimpleNamespace(ask=lambda: "Приложи на office1" if apply else "Завърши с локалния build")
             self.prompts.append((label, kwargs))
             if terminal.details and terminal.section == "Преглед и build":
                 self.reports.append(terminal.details)
@@ -168,22 +275,33 @@ class EditTests(unittest.TestCase):
 
         with (
             patch.object(m, "TerminalMenus", return_value=terminal),
-            patch.dict(m.os.environ, {"NIX2OFFICE_SOURCE": HELPER}),
+            patch.dict(m.os.environ, {"NIX2OFFICE_SOURCE": helper}),
             patch.object(sys, "argv", args),
             patch.object(m, "choose_section", side_effect=sections) as self.dashboard,
-            patch.object(m, "checked_update", return_value=m.UpdateCheck("example update", checked)),
+            patch.object(m, "checked_update", return_value=m.UpdateCheck("example update", checked, previous=previous)),
             patch("nix2office.editors.choose_section", side_effect=app_fields),
             patch.object(m, "revision_report", return_value="example versions"),
+            patch.object(m.Revision, "label", "2026-12-20 (bbbbbbbbbbbb)"),
             patch.object(m, "supports_packages", side_effect=lambda pin: pin != PIN or packages) as self.capability,
             patch.object(m, "choose_software", side_effect=program_selection) as self.software,
             patch.object(m, "choose_remote_support", side_effect=rustdesk),
             patch.object(m.SoftwareCatalog, "check_packages", return_value={"mousepad": "0.6"}) as self.package_check,
             patch.object(m, "prepare_rustdesk_secret") as self.prepare_secret,
             patch.object(m, "run") as self.build,
+            patch.object(terminal, "operation",
+                         side_effect=lambda title: contextlib.nullcontext(SimpleNamespace(run=self.build))),
+            patch.object(terminal, "result") as self.result,
+            patch.object(m, "apply_system", return_value="Обновено успешно") as self.apply,
             patch.object(Path, "resolve", resolve_result),
             contextlib.redirect_stdout(self.output),
         ):
             return m.main()
+
+    def test_apply_from_build_result_without_cli_flags(self):
+        self.assertEqual(self.edit(["review"], [True], apply=True), 0)
+        self.assertEqual(self.apply.call_args.args[0], Path(SYSTEM))
+        self.assertFalse(self.apply.call_args.args[3].apply)
+        self.result.assert_called_once_with("Резултат от поддръжката", "Обновено успешно")
 
     def test_package_edit_keeps_compatible_pin_and_nonselected_settings(self):
         original_flake = self.flake.read_bytes()
@@ -229,6 +347,71 @@ class EditTests(unittest.TestCase):
         self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(HELPER))
         self.assertIn(f"Nix2office pin: {PIN} → {HELPER}", self.reports[0])
         self.capability.assert_not_called()
+
+    def test_previous_revision_is_dated_and_requires_explicit_selection(self):
+        from nix2office.revisions import RevisionOption
+
+        older = RevisionOption(EXPLICIT, "2026-12-10 (cccccccccccc)")
+        self.assertEqual(self.edit(["update", "review"], [EXPLICIT, True], previous=(older,)), 0)
+        options = self.prompts[0][1]
+        self.assertEqual(options["default"], PIN)
+        self.assertIn(("По-стара проверена · 2026-12-10 (cccccccccccc)", {"value": EXPLICIT}),
+                      options["choices"])
+        self.assertIn(f"Nix2office pin: {PIN} → {EXPLICIT}", self.reports[0])
+        self.apply.assert_not_called()
+
+    def test_upstream_update_writes_verified_pin_only_after_review(self):
+        configured = MACHINE.replace('["vlc", "remmina"]', '["vlc", "remmina", "drivecraft"]')
+        self.machine.write_text(configured)
+        original_flake = self.flake.read_bytes()
+        release = {
+            "tag_name": "v0.30.0", "draft": False, "prerelease": False,
+            "assets": [{
+                "name": "DriveCraft-0.30.0-linux-x64.tar.gz",
+                "digest": "sha256:40f718f022388020917559d1afe02ed552807be1021833194227885f02c6a21f",
+            }],
+        }
+        with patch.object(upstream, "upstream_packages", return_value=upstream.UPSTREAM_PACKAGES), \
+                patch.object(upstream, "_latest_release", return_value=release) as latest:
+            self.assertEqual(self.edit(["update", "review", None], ["upstream", False]), 130)
+            self.assertEqual(self.machine.read_text(), configured)
+            self.build.assert_not_called()
+            self.assertEqual(self.edit(["update", "review"], ["upstream", True]), 0)
+        self.assertEqual([call.args for call in latest.call_args_list],
+                         [("fballiano/drivecraft",), ("fballiano/drivecraft",)])
+        self.assertEqual(self.flake.read_bytes(), original_flake)
+        settings = tomllib.loads(configured)
+        settings["apps"]["upstream_pins"] = {
+            "drivecraft": {"version": "0.30.0", "hash": "sha256-QPcY8CI4gCCRdVnRr+Au1VKAe+ECGDMZQieIXwLGoh8="},
+        }
+        self.assertEqual(tomllib.loads(self.machine.read_text()), settings)
+        self.build.assert_called_once()
+        self.apply.assert_not_called()
+
+    def test_upstream_update_skips_unusable_release_and_keeps_system_choices(self):
+        self.machine.write_text(MACHINE.replace('["vlc", "remmina"]', '["vlc", "remmina", "drivecraft"]'))
+        release = {"tag_name": "v0.30.0", "draft": False, "prerelease": False,
+                   "assets": [{"name": "DriveCraft-0.30.0-linux-x64.tar.gz"}]}
+        with patch.object(upstream, "upstream_packages", return_value=upstream.UPSTREAM_PACKAGES), \
+                patch.object(upstream, "_latest_release", return_value=release):
+            self.assertEqual(self.edit(["update", None], [PIN], helper=""), 130)
+        self.assertEqual([choice[1]["value"] for choice in self.prompts[-1][1]["choices"]], [PIN, "custom"])
+        self.assertNotIn("upstream_pins", self.machine.read_text())
+        self.build.assert_not_called()
+
+    def test_update_allows_explicit_pin_without_helper_revision(self):
+        with patch.object(m.Path, "cwd", return_value=self.deployment), \
+                patch.object(m, "pick_explicit_revision", return_value=EXPLICIT) as pick:
+            self.assertEqual(self.edit(["update", "review"], ["custom", True], helper=""), 0)
+        pick.assert_called_once()
+        label, options = self.prompts[0]
+        self.assertEqual(label, "Ревизия за следващия build:")
+        self.assertEqual([choice[1]["value"] for choice in options["choices"]], [PIN, "custom"])
+        self.assertEqual(options["default"], PIN)
+        self.assertIn(f"Nix2office pin: {PIN} → {EXPLICIT}", self.reports[0])
+        self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(EXPLICIT))
+        self.assertEqual(self.machine.read_text(), MACHINE)
+        self.apply.assert_not_called()
 
     def test_checked_update_with_apps_uses_same_revision_for_catalog_and_build(self):
         self.assertEqual(self.edit(["update_apps", "review"], [True], select=["mousepad"],

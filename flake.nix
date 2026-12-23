@@ -114,6 +114,9 @@
         };
       };
       lib.machineModule = file: import ./modules/machine.nix file;
+      lib.upstreamPackages = builtins.fromJSON (
+        builtins.readFile ./scripts/nix2office/upstream-packages.json
+      );
       homeManagerModules.office = import ./home/office.nix;
       nixosConfigurations.office-example = nixpkgs.lib.nixosSystem {
         system = "x86_64-linux";

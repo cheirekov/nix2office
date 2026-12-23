@@ -1,24 +1,13 @@
 # Pinned upstream Linux binaries; experimental additions, not default document handlers.
-{ pkgs }:
+{
+  pkgs,
+  pins ? { },
+}:
 let
-  releases = {
-    wordcraft = {
-      version = "0.21.0";
-      hash = "sha256-wlKKkqGO7Te9GUOTI8+G+2fQUIi1ye+SWlEFwum13ec=";
-    };
-    gridcraft = {
-      version = "0.20.0";
-      hash = "sha256-yZC7gRaNUDgqxRlLCcuT20zTeiHM1RfBkPVVf1cjMWU=";
-    };
-    deckcraft = {
-      version = "0.20.0";
-      hash = "sha256-O6J2y5lLWYqiDfw9MqqjmgJd7qxZrquixVwSCwfZIMg=";
-    };
-    pdfcraft = {
-      version = "0.23.2";
-      hash = "sha256-gihdRb2cpFCsRTEyjUW7JfGmBjzpqO8+gMp2V46khX4=";
-    };
-  };
+  packages = builtins.fromJSON (builtins.readFile ../scripts/nix2office/upstream-packages.json);
+  releases = pkgs.lib.mapAttrs (
+    name: _: import ../lib/upstream-release.nix { inherit name pins packages; }
+  ) (pkgs.lib.filterAttrs (_: package: package.group == "artcraft") packages);
   libraries = with pkgs; [
     libGL
     vulkan-loader
@@ -135,10 +124,7 @@ let
     pkgs.stdenv.mkDerivation {
       pname = name;
       inherit (release) version;
-      src = pkgs.fetchurl {
-        url = "https://github.com/storytold/${name}/releases/download/v${release.version}/${name}-${release.version}-linux-x86_64.tar.gz";
-        inherit (release) hash;
-      };
+      src = pkgs.fetchurl { inherit (release) url hash; };
       nativeBuildInputs = [
         pkgs.autoPatchelfHook
         pkgs.makeWrapper

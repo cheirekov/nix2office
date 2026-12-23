@@ -85,6 +85,7 @@ class RecoveryTests(unittest.TestCase):
             with patch.dict("sys.modules", questionary=q), contextlib.redirect_stdout(io.StringIO()), \
                  patch("nix2office.wizard.choose_section", side_effect=["system", "custom", "access", "programs", "review"]), \
                  patch("nix2office.wizard.Revision.base", "nixos-26.11 · example"), \
+                 patch("nix2office.wizard.Revision.label", "2026-12-20 (bbbbbbbbbbbb)"), \
                  patch("nix2office.wizard.supports_packages", return_value=True) as adapter, \
                  patch("nix2office.editors.choose_section", side_effect=["catalog", None]), \
                  patch("nix2office.wizard.revision_report", return_value="example versions"), \

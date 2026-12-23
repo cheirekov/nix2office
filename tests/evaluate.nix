@@ -6,6 +6,17 @@
 let
   f = flake;
   lib = f.inputs.nixpkgs.lib;
+  hybridMachine = builtins.toFile "hybrid-upstream-pins.toml" (
+    builtins.replaceStrings
+      [ "[apps]\n" ]
+      [
+        ''
+          [apps]
+          upstream_pins = { drivecraft = { version = "0.30.0", hash = "sha256-QPcY8CI4gCCRdVnRr+Au1VKAe+ECGDMZQieIXwLGoh8=" } }
+        ''
+      ]
+      (builtins.readFile ../examples/machine.toml)
+  );
   cases = {
     firefox = {
       role = "office";
@@ -113,7 +124,7 @@ let
           modules = [
             f.nixosModules.office
             f.nixosModules.disk
-            (f.lib.machineModule ../examples/machine.toml)
+            (f.lib.machineModule (if hybrid then hybridMachine else ../examples/machine.toml))
             ({ lib, ... }: {
               users.allowNoPasswordLogin = true; # Locked accounts in evaluation only.
               nix2office = {
@@ -196,6 +207,15 @@ let
         "hybrid"
       ];
     assert (builtins.elem "freerdp" (map lib.getName c.environment.systemPackages)) == hasRdp;
+    assert
+      !hybrid
+      || (
+        let
+          drivecraft = lib.findFirst (p: lib.getName p == "drivecraft") null c.environment.systemPackages;
+        in
+        drivecraft.version == "0.30.0"
+        && drivecraft.src.outputHash == "sha256-QPcY8CI4gCCRdVnRr+Au1VKAe+ECGDMZQieIXwLGoh8="
+      );
     assert (builtins.elem "mousepad" (map lib.getName c.environment.systemPackages)) == office;
     assert c.programs.firefox.enable == (office && variant.browser == "firefox-esr");
     assert

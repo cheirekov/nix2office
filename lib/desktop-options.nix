@@ -37,6 +37,27 @@ in
       default = [ ];
       description = "Additional software selected by attribute path in the pinned nixpkgs.";
     };
+    upstreamPins = mkOption {
+      type = types.attrsOf (
+        types.submodule {
+          options = {
+            version = mkOption { type = types.strMatching "(0|[1-9][0-9]{0,5})([.](0|[1-9][0-9]{0,5})){2}"; };
+            hash = mkOption { type = types.strMatching "sha256-[A-Za-z0-9+/]{43}="; };
+          };
+        }
+      );
+      default = { };
+      description = "Deployment-specific versions and SHA-256 hashes for managed upstream releases.";
+      apply =
+        pins:
+        let
+          packages = builtins.fromJSON (builtins.readFile ../scripts/nix2office/upstream-packages.json);
+        in
+        assert lib.assertMsg (builtins.all (name: builtins.hasAttr name packages) (
+          builtins.attrNames pins
+        )) "nix2office.apps.upstreamPins contains an unknown upstream package.";
+        pins;
+    };
     browser = mkOption {
       type = types.enum [
         "firefox-esr"

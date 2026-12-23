@@ -8,7 +8,7 @@ from pathlib import Path
 from .config import ConfigError, DEFAULTS, validate_machine, validate_public_key
 from .deployment import PreparationError, check_destination, summary
 from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
-from .revisions import Revision, pick_explicit_revision, public_revision, revision_report
+from .revisions import Revision, UpdateCheck, pick_explicit_revision, public_revision, revision_report
 from .ssh_keys import choose_public_key
 from .hardware import describe_inventory, eligible_disks, machine_hardware, probe
 from .software import SoftwareCatalog, choose_software, supports_packages
@@ -296,7 +296,8 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
             "comma": temporary_apps, "files": lambda: edit_files(m, terminal), "access": access,
             "connections": lambda: edit_connections(m, terminal),
             "support": lambda: choose_support(m, terminal, ask),
-        }, ask, source=source, generate_passwords=args.generate_passwords)
+        }, ask, source=source, generate_passwords=args.generate_passwords,
+            revision_options=getattr(args, "revision_options", None))
 
     m["role"] = choose_role()
     choose_profile()
@@ -328,7 +329,8 @@ def installation_report(machine, dest, source=None):
     return report.getvalue() + pin + f"\nЛокална директория: {dest}"
 
 
-def install_sections(machine, dest, menus, inventory, disks, choose_role, editors, ask, *, source=None, generate_passwords=False):
+def install_sections(machine, dest, menus, inventory, disks, choose_role, editors, ask, *,
+                     source=None, generate_passwords=False, revision_options=None):
     """Keep accepted sections in the draft and prepare only from a reviewed plan."""
     snapshot_key = "_install_sections"
     roles = {"office": "Office", "hybrid": "Hybrid", "thin": "Thin/Kiosk"}
@@ -339,6 +341,8 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
     connections_selected = False
     generated = False
     revision = Revision(source) if source else None
+    revision_options = revision_options or UpdateCheck("")
+    launcher_source = revision_options.current.source if revision_options.current else source
     saved = menus.answers.get(snapshot_key)
     if isinstance(saved, dict) and isinstance(saved.get("machine"), dict):
         stored = saved["machine"]
@@ -370,7 +374,7 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
                 connections_selected = has_connections
                 generated = saved.get("generated") is True
                 machine.update(restored)
-                if override := saved.get("revision"):
+                if source == launcher_source and (override := saved.get("revision")):
                     try:
                         revision = Revision(public_revision(override))
                     except (ConfigError, AttributeError):
@@ -389,7 +393,7 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
             "machine": copy.deepcopy(machine), "access": access_selected,
             "connections": connections_selected, "generated": generated,
             "revision": (revision.source.rsplit("/", 1)[-1]
-                         if revision and revision.source != source else None),
+                         if revision and revision.source != launcher_source else None),
         })
 
     page = "review"
@@ -406,7 +410,7 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
         if role != "office" and not connections_selected:
             missing.append("отдалечена връзка")
         sections = [
-            Section("system", "Система", revision.source if revision else "Ревизията на помощника"),
+            Section("system", "Система", revision_options.label(revision.source) if revision else "Ревизията на помощника"),
             Section("machine", "Компютър и диск" if machine["disk"] else "! Компютър и диск",
                     f"{machine['boot_mode'].upper()} · {machine['disk'] or 'избери диск'}"),
             Section("user", "Потребител", f"{machine['hostname']} · {machine['user']['name']}"),
@@ -484,18 +488,26 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
                     Section("info", "Избрана база и версии", "Виж точните версии на избраните приложения."),
                     Section("custom", "Посочи точна Git ревизия", "Пълният идентификатор на Nix2office."),
                 ]
-                if revision and revision.source != source:
-                    system.append(Section("reset", "Върни ревизията на помощника"))
+                options = {option.source: option for option in revision_options.newer}
+                if revision_options.current:
+                    options[revision_options.current.source] = revision_options.current
+                system.extend(Section(item.source, item.label, "Избери база за каталога и build-а.")
+                              for item in options.values() if item.source != revision.source)
+                if source and source not in options and revision and revision.source != source:
+                    system.append(Section("reset", "Върни началната ревизия"))
                 action = choose_section("Система", "Ревизията определя каталога и build-а.", system)
                 if action == "info" and revision:
                     menus.q.notice(revision_report(revision, machine))
                     menus.q.confirm("Върни се към секциите", default=True).ask()
                 elif action == "reset":
                     revision = Revision(source)
+                elif action in options:
+                    revision = Revision(action)
+                    message = f"Избрана ревизия · {options[action].label}"
                 elif action == "custom":
                     if new_source := pick_explicit_revision(menus.q):
                         candidate = Revision(new_source)
-                        message = f"Избрана системна база · {candidate.base}"
+                        message = f"Избрана ревизия · {candidate.label} · {candidate.base}"
                         revision = candidate
             elif page == "programs":
                 catalog = SoftwareCatalog(revision.source) if revision else None

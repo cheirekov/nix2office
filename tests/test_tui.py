@@ -1,5 +1,5 @@
 """Exercise the shared dashboard with real key bindings and terminal layout."""
-from io import StringIO
+from io import BufferedReader, BytesIO, StringIO
 from pathlib import Path
 import sys
 import unittest
@@ -10,12 +10,51 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
+from prompt_toolkit.output.vt100 import Vt100_Output
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from nix2office.tui import Section, TerminalMenus, choose_section
+from nix2office.tui import OperationScreen, Section, TerminalMenus, choose_section, copy_with_progress, dashboard_session
 
 
 class DashboardTests(unittest.TestCase):
+    def test_dashboard_keeps_alternate_screen_through_operation_and_result(self):
+        screen = StringIO()
+        terminal = Vt100_Output(screen, lambda: Size(15, 62), term="xterm")
+        with create_pipe_input() as keys, create_app_session(input=keys, output=terminal), dashboard_session():
+            menus = TerminalMenus(questionary, "Поддръжка")
+            keys.send_text("\r")
+            self.assertEqual(choose_section("Поддръжка", "", [Section("review", "Преглед")]), "review")
+            with menus.operation("Локален build") as operation:
+                operation.status("Изграждане на системата")
+            with menus.operation("Прилагане") as operation:
+                operation.status("Проверка на SSH")
+            self.assertNotIn("\x1b[?1049l", screen.getvalue())
+            keys.send_text("\r")
+            menus.result("Резултат", "Трансфер: 0 B")
+        rendered = screen.getvalue()
+        self.assertEqual(rendered.count("\x1b[?1049h"), 1)
+        self.assertEqual(rendered.count("\x1b[?1049l"), 1)
+        self.assertIn("Трансфер: 0 B", rendered)
+
+    def test_progress_preserves_transferred_data(self):
+        source = b"example payload\x00" * 32768
+        target = BytesIO()
+        messages = []
+        count = copy_with_progress(BufferedReader(BytesIO(source)), target, messages.append, interval=0)
+        self.assertEqual(count, len(source))
+        self.assertEqual(target.getvalue(), source)
+        self.assertIn("MiB/s", messages[-1])
+
+    def test_transfer_status_wraps_at_console_size(self):
+        terminal = DummyOutput()
+        screen = StringIO()
+        with patch.object(terminal, "get_size", return_value=Size(8, 44)), \
+                patch.object(terminal, "write", side_effect=screen.write):
+            progress = OperationScreen(terminal, "Поддръжка")
+            progress.status("Прехвърляне на 42 липсващи store paths · изпратени 26.1 MiB · 7.3 MiB/s")
+        self.assertIn("26.1 MiB", screen.getvalue())
+        self.assertIn("7.3 MiB/s", screen.getvalue())
+
     def test_f10_opens_review_directly(self):
         with create_pipe_input() as keys:
             keys.send_text("\x1b[21~")

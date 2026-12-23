@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Install an already built system using an existing verified rescue SSH master."""
 import argparse
+from contextlib import ExitStack, suppress
 from pathlib import Path
 import shlex
 import subprocess
 import tomllib
+
+from nix2office.tui import copy_with_progress
 
 
 def quote(value):
@@ -89,17 +92,30 @@ def transfer(output, target_store):
     if not missing:
         print("Target already has the complete closure", flush=True)
         return
-    print(f"Transferring {len(missing)} missing store paths of {len(paths)} to {target_store}", flush=True)
-    exporter = subprocess.Popen(["nix-store", "--export", *missing], stdout=subprocess.PIPE)
-    compressor = subprocess.Popen(["gzip", "-1"], stdin=exporter.stdout, stdout=subprocess.PIPE)
-    exporter.stdout.close()
-    importer = subprocess.Popen(ssh + [args.target,
-        "set -o pipefail; gzip -d | sudo -n nix-store --store " + quote(target_store) + " --import"],
-        stdin=compressor.stdout)
-    compressor.stdout.close()
-    statuses = [importer.wait(), compressor.wait(), exporter.wait()]
-    if any(statuses):
-        raise SystemExit(f"Closure transfer failed: {statuses}")
+    print(f"Прехвърляне на {len(missing)} липсващи store paths към {target_store}", flush=True)
+    with ExitStack() as processes:
+        def start(command, **kwargs):
+            process = processes.enter_context(subprocess.Popen(command, **kwargs))
+            processes.callback(lambda: process.terminate() if process.poll() is None else None)
+            return process
+
+        exporter = start(["nix-store", "--export", *missing], stdout=subprocess.PIPE)
+        compressor = start(["gzip", "-1"], stdin=exporter.stdout, stdout=subprocess.PIPE)
+        exporter.stdout.close()
+        importer = start(ssh + [args.target, "set -o pipefail; gzip -d | sudo -n nix-store --store "
+                                + quote(target_store) + " --import"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        try:
+            sent = copy_with_progress(compressor.stdout, importer.stdin,
+                                      lambda message: print(message, flush=True), interval=0.5)
+            importer.stdin.close()
+        except BrokenPipeError:
+            with suppress(BrokenPipeError):
+                importer.stdin.close()
+            raise SystemExit("SSH прекъсна по време на прехвърлянето.") from None
+        print(f"Изпратени {sent / 2**20:.1f} MiB · изчакване на отдалечения import…", flush=True)
+        statuses = [importer.wait(), compressor.wait(), exporter.wait()]
+        if any(statuses):
+            raise SystemExit(f"Прехвърлянето спря: {statuses}")
 
 
 if not args.resume:

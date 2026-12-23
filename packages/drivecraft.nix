@@ -1,12 +1,18 @@
-{ pkgs }:
+{
+  pkgs,
+  pins ? { },
+}:
 
-pkgs.stdenv.mkDerivation (finalAttrs: {
-  pname = "drivecraft";
-  version = "0.23.0";
-  src = pkgs.fetchurl {
-    url = "https://github.com/fballiano/drivecraft/releases/download/v${finalAttrs.version}/DriveCraft-${finalAttrs.version}-linux-x64.tar.gz";
-    hash = "sha256-9jB0QFPo6jNwAueEtb9caMGfmPM/QEJy2moCuS1hFxI=";
+let
+  release = import ../lib/upstream-release.nix {
+    name = "drivecraft";
+    inherit pins;
   };
+in
+pkgs.stdenv.mkDerivation {
+  pname = "drivecraft";
+  inherit (release) version;
+  src = pkgs.fetchurl { inherit (release) url hash; };
 
   nativeBuildInputs = [ pkgs.autoPatchelfHook ];
   buildInputs = [ pkgs.stdenv.cc.cc.lib ];
@@ -48,4 +54,4 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     platforms = [ "x86_64-linux" ];
     sourceProvenance = [ pkgs.lib.sourceTypes.binaryNativeCode ];
   };
-})
+}

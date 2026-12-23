@@ -1,0 +1,37 @@
+{
+  "wordcraft": {
+    "group": "artcraft",
+    "repository": "storytold/wordcraft",
+    "asset": "wordcraft-{version}-linux-x86_64.tar.gz",
+    "version": "0.21.0",
+    "hash": "sha256-wlKKkqGO7Te9GUOTI8+G+2fQUIi1ye+SWlEFwum13ec="
+  },
+  "gridcraft": {
+    "group": "artcraft",
+    "repository": "storytold/gridcraft",
+    "asset": "gridcraft-{version}-linux-x86_64.tar.gz",
+    "version": "0.20.0",
+    "hash": "sha256-yZC7gRaNUDgqxRlLCcuT20zTeiHM1RfBkPVVf1cjMWU="
+  },
+  "deckcraft": {
+    "group": "artcraft",
+    "repository": "storytold/deckcraft",
+    "asset": "deckcraft-{version}-linux-x86_64.tar.gz",
+    "version": "0.20.0",
+    "hash": "sha256-O6J2y5lLWYqiDfw9MqqjmgJd7qxZrquixVwSCwfZIMg="
+  },
+  "pdfcraft": {
+    "group": "artcraft",
+    "repository": "storytold/pdfcraft",
+    "asset": "pdfcraft-{version}-linux-x86_64.tar.gz",
+    "version": "0.23.2",
+    "hash": "sha256-gihdRb2cpFCsRTEyjUW7JfGmBjzpqO8+gMp2V46khX4="
+  },
+  "drivecraft": {
+    "group": "extra",
+    "repository": "fballiano/drivecraft",
+    "asset": "DriveCraft-{version}-linux-x64.tar.gz",
+    "version": "0.23.0",
+    "hash": "sha256-9jB0QFPo6jNwAueEtb9caMGfmPM/QEJy2moCuS1hFxI="
+  }
+}
