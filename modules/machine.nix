@@ -80,6 +80,7 @@ let
       "artcraft"
       "extra"
       "packages"
+      "upstream_pins"
     ];
     keyboard = [ "bulgarian" ];
     sharing = [
@@ -214,6 +215,7 @@ in
       artcraft = apps.artcraft or false;
       extra = apps.extra or [ ];
       packages = apps.packages or [ ];
+      upstreamPins = apps.upstream_pins or { };
     };
     sharing = {
       mode = sharing.mode or "client";

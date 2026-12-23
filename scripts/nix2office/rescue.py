@@ -12,6 +12,7 @@ from .draft import directory, load, save
 from .config import ConfigError, load_machine
 from .deployment import PreparationError, check_destination, pinned_source, prepare
 from .hardware import probe
+from .revisions import checked_update
 from .tui import TerminalMenus
 from .wizard import Cancelled, wizard
 
@@ -45,6 +46,25 @@ def install(args):
 
     if args.config or args.update or args.check or args.probe or args.recommend or args.hardware_json or args.ssh_socket or args.ssh_config:
         raise ConfigError("--rescue accepts --target IP, --output DIR and optional --prepared/--resume; use #configure for advanced modes.")
+    if args.resume and args.prepared:
+        raise ConfigError("Choose --prepared (fresh install) or --resume (already mounted disk), not both.")
+    source = None
+    revision_options = None
+    if not (args.resume or args.prepared):
+        source = pinned_source(args.project, args.source)
+        with q.operation("Проверка за по-нова системна ревизия"):
+            revision_options = checked_update(source)
+        q.details = revision_options.message if not revision_options.newer else ""
+        if revision_options.newer:
+            q.section = "Система"
+            q.details = revision_options.message
+            choices = [q.Choice(f"Запази текущата · {revision_options.label(source)}", value=source)]
+            choices.extend(q.Choice(f"Проверена ревизия · {option.label}", value=option.source)
+                           for option in revision_options.newer)
+            source = ask(q.select("Има по-нова проверена ревизия. Избери база за инсталацията.",
+                                  choices=choices, default=source))
+            q.details = ""
+            q.section = ""
     last = directory(Path(args.output).expanduser().absolute().parent) / 'last-rescue.json'
     def valid_host(value):
         try:
@@ -58,8 +78,6 @@ def install(args):
     except ValueError:
         raise ConfigError("Enter the rescue IPv4 address only, without user@ or SSH options.") from None
     save(last, {'host': host})
-    if args.resume and args.prepared:
-        raise ConfigError("Choose --prepared (fresh install) or --resume (already mounted disk), not both.")
     dest = Path(args.output).expanduser().absolute()
     if args.resume or args.prepared:
         check_destination(dest, update=True)
@@ -70,9 +88,6 @@ def install(args):
                                    + '\nАко инсталацията вече е започнала и дискът е монтиран:\n'
                                    + recovery_command(host, dest, resume=True))
         check_destination(dest)
-    source = pinned_source(args.project, args.source)
-    print("Подготовка → хардуер → настройки → build → проверка → изрично разрешение за изтриване.")
-    print("SSH паролата се въвежда в OpenSSH. Не се записва; подразбиращият rescue login е nixos.")
     with tempfile.TemporaryDirectory(prefix="nix2office-rescue-") as tmp:
         private = Path(tmp)
         # A private known_hosts prevents IP reuse from clobbering normal SSH trust.
@@ -113,7 +128,8 @@ def install(args):
         format_marker = private / "format-started"
         command = None
         try:
-            run(base + ["-fN", "rescue"])
+            with q.operation("Вход в rescue · въведи SSH паролата при поискване"):
+                run(base + ["-fN", "rescue"])
             ssh = base + ["-o", "BatchMode=yes", "rescue"]
             check_rescue(ssh)
             if not (args.resume or args.prepared):
@@ -121,51 +137,68 @@ def install(args):
                 local_args = SimpleNamespace(**vars(args))
                 local_args.target, local_args.ssh_config, local_args.ssh_socket = "rescue", config, socket
                 local_args.draft_scope = host
+                local_args.revision_options = revision_options
                 machine, dest, generated, source = wizard(local_args, source, sectioned=True, inventory=inventory)
-                dest = prepare(machine, dest, source, generated)
+                dest = prepare(machine, dest, source, generated, menus=q)
                 (dest / "hardware.json").write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n")
                 (dest / "hardware.json").chmod(0o600)
                 run(["git", "-C", str(dest), "add", "--", "hardware.json"])
             machine = load_machine(dest / "machine.toml")
             hostname, disk = machine["hostname"], machine["disk"]
-            print("Изграждане на системата на административната машина. Builders са изключени.")
             # Git flakes include tracked deployment files, never the ignored age keys.
-            run(["nix", "build", "--option", "builders", "", "--out-link", str(dest / "result"),
-                 f"{dest}#nixosConfigurations.{hostname}.config.system.build.toplevel",
-                 f"{dest}#nixosConfigurations.{hostname}.config.system.build.diskoScript"])
             command = [sys.executable, str(Path(__file__).resolve().parents[1] / "install-built.py"),
                        "--target", f"nixos@{host}", "--socket", str(socket), "--disk", disk,
                        "--deployment", str(dest)]
             if args.resume:
                 command += ["--resume"]
-            run(command)
+            with q.operation("Локален build и проверка на целевия диск") as screen:
+                screen.run(["nix", "build", "--option", "builders", "", "--out-link", str(dest / "result"),
+                            f"{dest}#nixosConfigurations.{hostname}.config.system.build.toplevel",
+                            f"{dest}#nixosConfigurations.{hostname}.config.system.build.diskoScript"])
+                screen.status("Проверка на целевия диск…")
+                screen.run(command)
             if not ask(q.confirm("Build и проверките приключиха. Да започна инсталация?", default=False)):
-                print(f"Готов build в {dest}. Дискът не е променен.")
-                print("За по-късна инсталация: " + recovery_command(host, dest, resume=args.resume))
+                q.result("Готов локален build", f"Готов build в {dest}.\n\n"
+                         + recovery_command(host, dest, resume=args.resume))
                 return 0
             action = "Продължаване БЕЗ форматиране" if args.resume else "ИЗТРИВАНЕ НА ЦЕЛИЯ ДИСК"
             q.details = f"{action}: {disk} на {host} → {hostname}"
             if ask(q.text("За потвърждение въведи целия /dev/disk/by-id/... път:")) != disk:
                 raise Cancelled
-            reboot = ask(q.confirm("Рестарт след успешна инсталация?", default=True))
-            run(command + ["--execute", "--format-marker", str(format_marker)] + (["--reboot"] if reboot else []))
-            print("Инсталирано. Избери вътрешния SSD от boot менюто и влез с избрания потребител.")
-        except (ConfigError, PreparationError, subprocess.CalledProcessError, OSError, KeyboardInterrupt, Cancelled):
+            with q.operation("Инсталиране на " + hostname) as screen:
+                screen.run(command + ["--execute", "--format-marker", str(format_marker)])
+            result = f"Инсталирано: {hostname}\nИзбери вътрешния SSD от boot менюто."
+            q.section = "Инсталирано успешно"
+            q.details = result
+            if q.confirm(f"Да рестартирам ли {hostname}?", default=False).ask() is True:
+                try:
+                    with q.operation("Заявка за рестарт") as screen:
+                        screen.run(ssh + ["sudo -n sync && sudo -n systemctl reboot --no-block"])
+                    result += "\nЗаявката за рестарт е приета."
+                except (KeyboardInterrupt, OSError, subprocess.SubprocessError):
+                    result += "\nНе е потвърдено приемането на заявката за рестарт. Провери машината."
+            q.result("Резултат от инсталацията", result)
+        except (ConfigError, PreparationError, subprocess.SubprocessError, OSError, KeyboardInterrupt, Cancelled) as error:
+            cancelled = isinstance(error, (KeyboardInterrupt, Cancelled))
+            result = [q.details]
+            if isinstance(error, (ConfigError, PreparationError)):
+                result.append(str(error))
             if (dest / 'machine.toml').is_file():
-                print('Конфигурацията е запазена.')
+                result.append('Конфигурацията е запазена.')
                 resume = args.resume or format_marker.exists()
                 if resume:
                     if command is not None and resume_mounts_verified(command, args.resume):
-                        print('Целевият диск е монтиран. Продължи без форматиране с:')
+                        result.append('Целевият диск е монтиран. Продължи без форматиране с:')
                     else:
-                        print('Преди продължаване провери дяловете и монтирай избрания root на /mnt, '
-                              'а при UEFI и EFI дяла на /mnt/boot. След това използвай:')
+                        result.append('Преди продължаване провери дяловете и монтирай избрания root на /mnt, '
+                                      'а при UEFI и EFI дяла на /mnt/boot. След това използвай:')
                 else:
-                    print('Можеш да повториш инсталацията със запазените настройки с:')
-                print(recovery_command(host, dest, resume))
+                    result.append('Можеш да повториш инсталацията със запазените настройки с:')
+                result.append(recovery_command(host, dest, resume))
             else:
-                print('Ако вече си попълвал менютата, отговорите са в локалната .nix2office чернова. Повтори помощника; паролите се въвеждат отново.')
-            raise
+                result.append('Отговорите от менютата са в локалната .nix2office чернова.')
+            q.result("Отказано" if cancelled else "Инсталацията спря", "\n\n".join(filter(None, result)))
+            return 130 if cancelled else 1
         finally:
             subprocess.run(base + ["-O", "exit", "rescue"], capture_output=True)
     return 0

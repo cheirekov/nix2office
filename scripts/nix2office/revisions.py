@@ -1,7 +1,10 @@
 """Identify the pinned base and compare selected application versions."""
 import json
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import cached_property
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
@@ -10,30 +13,53 @@ from .config import ConfigError
 from .software import locked_nixpkgs, nix_json
 
 
-PROJECT_API = "https://api.github.com/repos/cheirekov/nix2office"
+PROJECT_REPOSITORY = "cheirekov/nix2office"
+GITHUB_TOKEN = os.environ.pop("NIX2OFFICE_GITHUB_TOKEN", "").strip()
 SHA = re.compile(r"[a-f0-9]{40}")
+
+
+@dataclass(frozen=True)
+class RevisionOption:
+    source: str
+    label: str
 
 
 @dataclass(frozen=True)
 class UpdateCheck:
     message: str
     source: str | None = None
+    newer: tuple[RevisionOption, ...] = ()
+    previous: tuple[RevisionOption, ...] = ()
+    current: RevisionOption | None = None
+
+    def label(self, source):
+        for option in (self.current, *self.newer, *self.previous):
+            if option and option.source == source:
+                return option.label
+        sha = source_sha(source)
+        return sha[:12] if sha else source
 
 
-def _github_json(path):
-    request = Request(PROJECT_API + path, headers={"Accept": "application/vnd.github+json",
-                                                   "User-Agent": "nix2office-maintain"})
+def github_json(repository, path):
+    request = Request(f"https://api.github.com/repos/{repository}{path}",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "nix2office"})
+    if GITHUB_TOKEN:
+        # Keep the optional credential on the original HTTPS API request.
+        request.add_unredirected_header("Authorization", f"Bearer {GITHUB_TOKEN}")
     with urlopen(request, timeout=4) as response:
         return json.load(response)
 
 
+def _github_json(path):
+    return github_json(PROJECT_REPOSITORY, path)
+
+
 def _dated_sha(sha, timestamp):
-    match = re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", timestamp)
-    return f"{sha[:12]} ({match[0]})" if match else sha[:12]
+    match = re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", timestamp or "")
+    return f"{match[0]} ({sha[:12]})" if match else sha[:12]
 
 
-def checked_update(source):
-    """Offer only a tested main commit proved to be ahead of the deployment."""
+def source_sha(source):
     parsed = urlsplit(source)
     if source.startswith("github:cheirekov/nix2office/"):
         current = parsed.path.rsplit("/", 1)[-1]
@@ -41,27 +67,62 @@ def checked_update(source):
         current = parse_qs(parsed.query).get("rev", [""])[0]
     else:
         current = ""
-    if not SHA.fullmatch(current):
+    return current if SHA.fullmatch(current) else None
+
+
+def _compare(current, latest):
+    try:
+        return _github_json(f"/compare/{current}...{latest}?per_page=1")
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def checked_update(source, *, include_previous=False):
+    """Offer recent successful main commits related to the selected Git history."""
+    current = source_sha(source)
+    if not current:
         return UpdateCheck("Автоматичното сравнение е налично за ревизии от Nix2office.")
     try:
-        runs = _github_json("/actions/workflows/checks.yml/runs?branch=main&event=push&status=success&per_page=1")
+        runs = _github_json("/actions/workflows/checks.yml/runs?branch=main&event=push&status=success&per_page=10")
         if not runs["workflow_runs"]:
             return UpdateCheck("Няма публикувана успешна проверка на main.")
-        run = runs["workflow_runs"][0]
-        latest = run["head_sha"]
-        if (not SHA.fullmatch(latest) or run["head_branch"] != "main" or run["event"] != "push"
-                or run["status"] != "completed" or run["conclusion"] != "success"):
+        dated = {}
+        for run in runs["workflow_runs"]:
+            sha = run.get("head_sha", "")
+            if (SHA.fullmatch(sha) and run.get("head_branch") == "main" and run.get("event") == "push"
+                    and run.get("status") == "completed" and run.get("conclusion") == "success"):
+                dated.setdefault(sha, (run.get("head_commit") or {}).get("timestamp") or "")
+        if not dated:
             return UpdateCheck("Резултатът от CI не отговаря на условията за обновяване.")
-        if latest == current:
-            return UpdateCheck(f"Използваш последната проверена ревизия · {current[:12]}")
-        comparison = _github_json(f"/compare/{current}...{latest}?per_page=1")
-        if comparison["status"] != "ahead":
-            return UpdateCheck("Последната проверена ревизия не е пряко обновяване за този deployment.")
-        current_date = comparison.get("base_commit", {}).get("commit", {}).get("committer", {}).get("date", "")
-        latest_date = run.get("head_commit", {}).get("timestamp", "")
-        return UpdateCheck(f"Проверено обновяване · {_dated_sha(current, current_date)} → "
-                           f"{_dated_sha(latest, latest_date)}", public_revision(latest))
-    except (OSError, ValueError, KeyError, TypeError):
+        candidates = [sha for sha in dated if sha != current]
+        if not include_previous and next(iter(dated)) == current:
+            candidates = []
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            comparisons = list(executor.map(lambda sha: _compare(current, sha), candidates))
+        current_date = dated.get(current, "")
+        newer, previous = [], []
+        relations = dict(zip(candidates, comparisons, strict=True))
+        latest = next(iter(dated))
+        latest_is_ahead = relations.get(latest, {}).get("status") == "ahead"
+        for sha, comparison in relations.items():
+            current_date = current_date or comparison.get("base_commit", {}).get("commit", {}).get("committer", {}).get("date", "")
+            option = RevisionOption(public_revision(sha), _dated_sha(sha, dated[sha]))
+            if latest_is_ahead and comparison.get("status") == "ahead":
+                newer.append(option)
+            elif include_previous and comparison.get("status") == "behind":
+                previous.append(option)
+        base = RevisionOption(source, _dated_sha(current, current_date))
+        if newer:
+            return UpdateCheck(f"Проверено обновяване · {base.label} → {newer[0].label}",
+                               newer[0].source, tuple(newer), tuple(previous), base)
+        if current == latest:
+            message = f"Използваш последната проверена ревизия · {base.label}"
+        elif not any(comparisons):
+            message = "Проверката за обновяване е недостъпна. Можеш да продължиш с текущата ревизия."
+        else:
+            message = "Няма потвърдена по-нова ревизия в същата Git история."
+        return UpdateCheck(message, previous=tuple(previous), current=base)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return UpdateCheck("Проверката за обновяване е недостъпна. Можеш да продължиш с текущата ревизия.")
 
 
@@ -89,14 +150,26 @@ class Revision:
         self.source = source
 
     @cached_property
-    def lock(self):
-        return nix_json(["flake", "metadata", "--json", self.source])["locks"]
+    def metadata(self):
+        return nix_json(["flake", "metadata", "--json", self.source])
+
+    @cached_property
+    def label(self):
+        sha = source_sha(self.source)
+        if not sha:
+            return self.source
+        try:
+            stamp = self.metadata["lastModified"]
+            return _dated_sha(sha, datetime.fromtimestamp(stamp, timezone.utc).date().isoformat())
+        except (ConfigError, KeyError, ValueError, TypeError, OSError, OverflowError):
+            return sha[:12]
 
     @cached_property
     def base(self):
-        ref = locked_nixpkgs(self.lock)
-        node = self.lock["nodes"][self.lock["root"]]["inputs"]["nixpkgs"]
-        record = self.lock["nodes"][node]
+        lock = self.metadata["locks"]
+        ref = locked_nixpkgs(lock)
+        node = lock["nodes"][lock["root"]]["inputs"]["nixpkgs"]
+        record = lock["nodes"][node]
         branch = record.get("original", {}).get("ref")
         # Tarball sources have no channel ref. The precise URL is still useful.
         return f"{branch} · {ref.rsplit('/', 1)[-1][:12]}" if branch and ref.startswith("github:") else ref
@@ -108,6 +181,7 @@ class Revision:
         options = {
             "browser": apps["browser"], "office": apps["office"], "artcraft": apps["artcraft"],
             "pdfEditor": apps["pdf_editor"], "extra": apps["extra"], "packages": [],
+            "upstreamPins": apps.get("upstream_pins", {}),
         }
         # Use the same package selection as the NixOS module, including the
         # localized LibreOffice wrapper and custom Craft packages.
@@ -131,7 +205,9 @@ class Revision:
 
 
 def revision_report(candidate, machine, *, previous=None, before=None):
-    lines = [f"Избрана ревизия на Nix2office: {candidate.source}"]
+    lines = [f"Избрана ревизия на Nix2office · {candidate.label}", candidate.source]
+    if previous is not None and previous.source != candidate.source:
+        lines.append(f"Предишна ревизия · {previous.label}")
     try:
         lines.append(f"Системна база: {candidate.base}")
     except (ConfigError, KeyError, TypeError):

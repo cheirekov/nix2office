@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from nix2office import rescue
 from nix2office.config import ConfigError, validate_machine
 from nix2office.hardware import parse_probe, recommendation
+from nix2office.revisions import RevisionOption, UpdateCheck
 from nix2office.ssh_keys import fingerprint
 from nix2office.wizard import Cancelled
 from tests.test_assistant import inventory_text
@@ -47,7 +48,8 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class RescueBoundaries(unittest.TestCase):
-    def simulate(self, confirms, typed='wrong-disk', failure=False, fresh=False, install_failure=None, *, dashboard=False):
+    def simulate(self, confirms, typed='wrong-disk', failure=False, fresh=False, install_failure=None, *,
+                 dashboard=False, choose_newer=False):
         private = tempfile.TemporaryDirectory()
         self.addCleanup(private.cleanup)
         destination = Path(private.name) / '.deployment'
@@ -57,6 +59,10 @@ class RescueBoundaries(unittest.TestCase):
             hardware_json=None, ssh_socket=None, ssh_config=None, target='192.0.2.10', output=destination,
             resume=not (fresh or dashboard), prepared=fresh and not dashboard, project=Path('/tmp'), source=None)
         machine = validate_machine({'disk':'/dev/disk/by-id/ata-EXAMPLE'})
+        old_source = 'github:owner/repo/'+'a'*40
+        new_source = 'github:owner/repo/'+'b'*40
+        newer = (RevisionOption(new_source, '2026-12-20 (bbbbbbbbbbbb)'),) if choose_newer else ()
+        updates = UpdateCheck('Проверено обновяване', new_source if newer else None, newer)
         inventory = parse_probe(inventory_text())
         calls = []
         def execute(command, **kwargs):
@@ -71,24 +77,34 @@ class RescueBoundaries(unittest.TestCase):
                 raise subprocess.CalledProcessError(1, command)
             return subprocess.CompletedProcess(command,0,stdout='192.0.2.10 ssh-ed25519 AAAA\n')
         with patch('questionary.confirm') as confirm, patch('questionary.text') as text, \
-             patch.object(rescue,'check_destination'), patch.object(rescue,'pinned_source',return_value='github:owner/repo/'+'a'*40), \
+             patch('questionary.select') as select, patch.object(rescue, 'checked_update', return_value=updates), \
+             patch.object(rescue,'check_destination'), patch.object(rescue,'pinned_source',return_value=old_source), \
              patch.object(rescue,'load_machine',return_value=machine), \
              patch.object(rescue,'probe',return_value=inventory), \
              patch.object(rescue,'wizard',return_value=(machine,destination,False,'github:owner/repo/'+'b'*40)) as wizard, \
              patch.object(rescue,'prepare',return_value=destination) as prepare, \
              patch.object(rescue.subprocess,'run',side_effect=execute), \
-             patch.object(rescue.subprocess,'check_output',return_value='SHA256:EXAMPLE'):
+             patch.object(rescue.subprocess,'check_output',return_value='SHA256:EXAMPLE'), \
+             patch.object(rescue.TerminalMenus, 'operation',
+                          side_effect=lambda title: contextlib.nullcontext(SimpleNamespace(run=execute, status=lambda msg: None))), \
+             patch.object(rescue.TerminalMenus, 'result') as result:
             confirm.return_value.ask.side_effect = confirms
             text.return_value.ask.return_value = typed
+            select.return_value.ask.return_value = new_source
             try:
                 rescue.install(args)
             except (Cancelled,subprocess.CalledProcessError):
                 pass
+        self.details = result.call_args.args[1] if result.called else ""
         if dashboard:
             wizard.assert_called_once()
             self.assertTrue(wizard.call_args.kwargs['sectioned'])
             self.assertIs(wizard.call_args.kwargs['inventory'], inventory)
             self.assertEqual(prepare.call_args.args[2], 'github:owner/repo/'+'b'*40)
+        if choose_newer:
+            self.assertEqual(wizard.call_args.args[1], new_source)
+            self.assertEqual(select.call_args.kwargs['default'], old_source)
+            self.assertIn("2026-12-20 (bbbbbbbbbbbb)", [choice.title for choice in select.call_args.kwargs['choices']][1])
         return calls
 
     def test_unconfirmed_host_never_authenticates_or_builds(self):
@@ -102,8 +118,8 @@ class RescueBoundaries(unittest.TestCase):
     def test_declined_install_never_executes(self):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             calls=self.simulate([True,False])
-        self.assertIn('--resume',output.getvalue())
-        self.assertNotIn('--prepared',output.getvalue())
+        self.assertIn('--resume',self.details)
+        self.assertNotIn('--prepared',self.details)
         self.assertTrue(any(c[0]=='nix' for c in calls))
         self.assertFalse(any('--execute' in c for c in calls))
 
@@ -117,12 +133,25 @@ class RescueBoundaries(unittest.TestCase):
         self.assertTrue(any(c[0] == 'nix' for c in calls))
         self.assertFalse(any('--execute' in c for c in calls))
 
+    def test_newer_revision_offered_before_fresh_install_build(self):
+        calls = self.simulate([True, False], dashboard=True, choose_newer=True)
+        self.assertTrue(any(c[0] == 'nix' for c in calls))
+        self.assertFalse(any('--execute' in c for c in calls))
+
     def test_resume_never_loses_resume_flag_and_reboot_is_optional(self):
         calls=self.simulate([True,True,False],typed='/dev/disk/by-id/ata-EXAMPLE')
         execute=[c for c in calls if '--execute' in c]
         self.assertEqual(len(execute),1)
         self.assertIn('--resume',execute[0])
         self.assertNotIn('--reboot',execute[0])
+        self.assertFalse(any('systemctl reboot' in c[-1] for c in calls))
+
+    def test_reboot_request_follows_successful_install(self):
+        calls = self.simulate([True, True, True], typed='/dev/disk/by-id/ata-EXAMPLE')
+        install = next(i for i, c in enumerate(calls) if '--execute' in c)
+        reboot = next(i for i, c in enumerate(calls) if 'systemctl reboot' in c[-1])
+        self.assertGreater(reboot, install)
+        self.assertIn('Заявката за рестарт е приета', self.details)
 
     def test_interrupted_install_checks_disk_state_before_printing_recovery(self):
         for failure, hint, verified in (
@@ -133,10 +162,11 @@ class RescueBoundaries(unittest.TestCase):
             with self.subTest(failure=failure), contextlib.redirect_stdout(io.StringIO()) as output:
                 calls = self.simulate([True, True, False], typed='/dev/disk/by-id/ata-EXAMPLE',
                                       fresh=True, install_failure=failure)
-                self.assertIn(hint, output.getvalue().splitlines()[-1])
+                self.assertIn(hint, self.details.splitlines()[-1])
                 self.assertEqual(any('--resume' in command for command in calls), verified is not None)
-                self.assertEqual('Целевият диск е монтиран.' in output.getvalue(), verified is True)
-                self.assertEqual('Преди продължаване провери дяловете' in output.getvalue(), verified is False)
+                self.assertEqual('Целевият диск е монтиран.' in self.details, verified is True)
+                self.assertEqual('Преди продължаване провери дяловете' in self.details, verified is False)
+                self.assertFalse(any('systemctl reboot' in c[-1] for c in calls))
 
 if __name__=='__main__':
     unittest.main()

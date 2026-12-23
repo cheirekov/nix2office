@@ -82,28 +82,41 @@ def _write(path, content):
         tmp.unlink(missing_ok=True)
 
 
-def prompt_password(label, minimum=8, maximum=None):
+def prompt_password(label, minimum=8, maximum=None, *, menus=None):
     # No piped-input fallback: getpass would otherwise warn and echo on stdin.
     if not os.isatty(0) or not os.isatty(2):
         raise PreparationError("Passwords require an interactive terminal. Use --generate-passwords for an unattended preparation.")
+
+    def ask(message):
+        if menus is None:
+            return getpass.getpass(message)
+        value = menus.password(message).ask()
+        if value is None:
+            raise KeyboardInterrupt
+        return value
+
+    notice = print if menus is None else menus.notice
+    if menus:
+        menus.section = "Пароли"
+        menus.details = ""
     while True:
-        first = getpass.getpass(f"Парола за {label} (не се показва): ")
+        first = ask(f"Парола за {label} (не се показва): ")
         if len(first) < minimum or (maximum is not None and len(first) > maximum) or any(ord(c) < 32 or ord(c) == 127 for c in first):
             limits = f"{minimum}–{maximum}" if maximum is not None else f"поне {minimum}"
-            print(f"Използвай {limits} знака, без контролни символи. Опитай отново.")
+            notice(f"Използвай {limits} знака, без контролни символи. Опитай отново.")
             continue
-        second = getpass.getpass("Повтори паролата: ")
+        second = ask("Повтори паролата: ")
         if first != second:
-            print("Паролите не съвпадат. Опитай отново.")
+            notice("Паролите не съвпадат. Опитай отново.")
         else:
             return first
 
 
-def collect_passwords(user, generate=False):
+def collect_passwords(user, generate=False, *, menus=None):
     if generate:
         alphabet = string.ascii_letters + string.digits
         return {name: "".join(secrets.choice(alphabet) for _ in range(20)) for name in (user, "admin")}
-    return {user: prompt_password(user), "admin": prompt_password("admin")}
+    return {name: prompt_password(name, menus=menus) for name in (user, "admin")}
 
 
 def _flake(source):
@@ -169,29 +182,32 @@ def _host(user):
 '''.replace("INITIAL_USER", json.dumps(user))
 
 
-def prepare_rustdesk_secret(machine, dest):
+def prepare_rustdesk_secret(machine, dest, *, menus=None):
     if machine['remote_support']['mode'] != 'unattended' or (dest/'rustdesk.yaml').exists():
         return
-    password = prompt_password('RustDesk — постоянна парола, 12–128 знака', minimum=12, maximum=128)
+    password = prompt_password('RustDesk — постоянна парола, 12–128 знака', minimum=12, maximum=128, menus=menus)
     recipients = [run('age-keygen', '-y', str(dest/'keys'/f'{name}.age')).stdout.strip() for name in ('host', 'operator')]
     encrypted = run('sops', '--encrypt', '--age', ','.join(recipients), '--input-type', 'json', '--output-type', 'yaml', '/dev/stdin', input=json.dumps({'password': password})).stdout
     _write(dest/'rustdesk.yaml', encrypted)
     run('git', '-C', str(dest), 'add', 'rustdesk.yaml')
 
 
-def prepare_rdp_secret(machine, dest):
+def prepare_rdp_secret(machine, dest, *, menus=None):
     if machine['role'] == 'office' or machine['thin_client']['credentials'] != 'sops' or (dest/'rdp.yaml').exists():
         return
-    password = prompt_password('RDP — Windows парола (sops)', minimum=1)
+    password = prompt_password('RDP — Windows парола (sops)', minimum=1, menus=menus)
     recipients = [run('age-keygen', '-y', str(dest/'keys'/f'{name}.age')).stdout.strip() for name in ('host', 'operator')]
     encrypted = run('sops', '--encrypt', '--age', ','.join(recipients), '--input-type', 'json', '--output-type', 'yaml', '/dev/stdin', input=json.dumps({'password': password})).stdout
     _write(dest/'rdp.yaml', encrypted)
     run('git', '-C', str(dest), 'add', 'rdp.yaml')
 
 
-def prepare(machine, dest, source, generate_passwords=False, update=False, *, catalog=None):
+def prepare(machine, dest, source, generate_passwords=False, update=False, *, catalog=None, menus=None):
     m = validate_machine(machine)
     dest = check_destination(dest, update)
+    if m["apps"]["upstream_pins"]:
+        from .upstream import require_upstream_pins
+        require_upstream_pins(source, m["apps"]["upstream_pins"])
     if m["role"] != "thin" and m["apps"]["packages"]:
         from .software import SoftwareCatalog
         (catalog or SoftwareCatalog(source)).check_packages(m["apps"]["packages"])
@@ -202,13 +218,13 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
         marker = json.loads((dest / ".nix2office.json").read_text())
         if marker.get("user") != m["user"]["name"]:
             raise PreparationError("Changing the login name needs a separate migration or a new deployment; keys/passwords were not changed.")
-        prepare_rustdesk_secret(m, dest)
-        prepare_rdp_secret(m, dest)
+        prepare_rustdesk_secret(m, dest, menus=menus)
+        prepare_rdp_secret(m, dest, menus=menus)
         _write(dest / "machine.toml", dump_machine(m))
         _write(dest / "flake.nix", _flake(source))
         return dest
     # All validation and overwrite checks precede prompts, key generation and writes.
-    passwords = collect_passwords(m["user"]["name"], generate_passwords)
+    passwords = collect_passwords(m["user"]["name"], generate_passwords, menus=menus)
     hashes = {role: run("mkpasswd", "--method=yescrypt", "--stdin", input=passwords[name] + "\n").stdout.strip()
               for role, name in (("office", m["user"]["name"]), ("admin", "admin"))}
     dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -251,8 +267,8 @@ The helper prepares configuration only. It does not build, format, install,
 enrol VPNs or configure Nextcloud accounts.
 ''')
         run("git", "-C", str(dest), "init", "-b", "main")
-        prepare_rustdesk_secret(m, dest)
-        prepare_rdp_secret(m, dest)
+        prepare_rustdesk_secret(m, dest, menus=menus)
+        prepare_rdp_secret(m, dest, menus=menus)
         run("git", "-C", str(dest), "add", ".gitignore", ".sops.yaml", ".nix2office.json", "README.md", "machine.toml", "host.nix", "flake.nix", "secrets.yaml")
     except BaseException:
         # Only this newly created, mode-0700 directory is ever removed on failure.

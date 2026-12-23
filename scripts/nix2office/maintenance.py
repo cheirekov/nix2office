@@ -1,6 +1,6 @@
 """Build and explicitly apply an existing private deployment. Never invokes disko."""
 import argparse
-from contextlib import redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout, suppress
 from copy import deepcopy
 import getpass
 from io import StringIO
@@ -9,11 +9,12 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
+from tempfile import TemporaryDirectory, TemporaryFile
+from time import monotonic
 import tomllib
 
-from .config import ConfigError, load_machine, validate_machine
+from .config import ConfigError, load_machine, toml_value, validate_machine
 from .deployment import (
     PreparationError, _write, check_destination, pinned_source, prepare,
     prepare_rdp_secret, prepare_rustdesk_secret, summary,
@@ -22,13 +23,15 @@ from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
 from .remote_support import choose as choose_remote_support
 from .revisions import Revision, UpdateCheck, checked_update, pick_explicit_revision, revision_report
 from .software import SoftwareCatalog, choose_software, package_delta, show_package_changes, supports_packages
+from .ssh_keys import agent_keys, fingerprint
 from .thin_client import edit_connections
-from .tui import Section, TerminalMenus, choose_section
+from .tui import Section, TerminalMenus, choose_section, copy_with_progress, dashboard_session, plain_output, transfer_size
+from .upstream import check_updates, require_upstream_pins, selected_packages
 
 
 SOURCE_LINE = re.compile(r'^([ \t]*inputs\.nix2office\.url\s*=\s*)("(?:[^"\\\n]|\\.)*")(\s*;)', re.M)
 EDITABLE = {
-    "apps": ("browser", "office", "artcraft", "pdf_editor", "nextcloud", "extra", "packages"),
+    "apps": ("browser", "office", "artcraft", "pdf_editor", "nextcloud", "extra", "packages", "upstream_pins"),
     "fonts": ("office_fallbacks", "microsoft_core"),
     "remote_support": ("mode", "id_server", "relay_server", "public_key", "ip_whitelist", "direct_ip_access"),
     "tools": ("comma",),
@@ -52,42 +55,64 @@ def remote(ssh, command, **kwargs):
     return run(ssh + [command], **kwargs)
 
 
-def transfer(system, ssh, password):
-    paths = subprocess.check_output(['nix-store', '-qR', str(system)], text=True).splitlines()
+TARGET = re.compile(r'admin@[A-Za-z0-9][A-Za-z0-9.-]*')
+SYSTEM_PATH = re.compile(r'/nix/store/[a-z0-9]{32}-nixos-system-[A-Za-z0-9.+_-]+')
+
+
+def transfer(system, ssh, password, screen=None):
+    def status(message):
+        if screen:
+            screen.status(message)
+        else:
+            print(message, flush=True)
+
+    execute = screen.run if screen else run
+    status('Проверка кои store paths липсват на машината…')
+    paths = execute(['nix-store', '-qR', str(system)], capture_output=True, text=True).stdout.splitlines()
     missing = []
     for start in range(0, len(paths), 128):
-        missing += remote(ssh, 'nix-store --check-validity --print-invalid ' + shlex.join(paths[start:start+128]),
-                          capture_output=True, text=True).stdout.splitlines()
+        missing += execute(ssh + ['nix-store --check-validity --print-invalid ' + shlex.join(paths[start:start+128])],
+                           capture_output=True, text=True).stdout.splitlines()
     if not missing:
-        print('Цялата closure вече е на машината.')
-        return
-    print(f'Прехвърляне на {len(missing)} липсващи store paths (gzip).', flush=True)
-    exporter = subprocess.Popen(['nix-store', '--export', *missing], stdout=subprocess.PIPE)
-    compressor = subprocess.Popen(['gzip', '-1'], stdin=exporter.stdout, stdout=subprocess.PIPE)
-    exporter.stdout.close()
+        message = 'Трансфер: 0 B · всички store paths вече са на машината.'
+        status(message)
+        return message
+    label = f'Прехвърляне на {len(missing)} липсващи store paths'
+    status(label + '…')
+    started = monotonic()
     # The password is one hidden input line; it is never an argument, file or log.
-    command = "sudo -k -S -p '' -- sh -c " + shlex.quote('set -eu; gzip -d | nix-store --import')
-    importer = subprocess.Popen(ssh + [command], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
-    try:
-        importer.stdin.write((password+'\n').encode()); importer.stdin.flush()
-        shutil.copyfileobj(compressor.stdout, importer.stdin)
-        importer.stdin.close()
-        statuses = [importer.wait(), compressor.wait(), exporter.wait()]
-        if any(statuses):
-            raise PreparationError('Closure transfer failed; activation has not started.')
-    finally:
-        compressor.stdout.close()
-        for p in (importer, compressor, exporter):
-            if p.poll() is None:
-                p.terminate(); p.wait()
+    command = "sudo -k -S -p '' -- bash -o pipefail -c " + shlex.quote('gzip -d | nix-store --import')
+    with TemporaryFile() as errors, ExitStack() as processes:
+        def start(argv, **kwargs):
+            process = processes.enter_context(subprocess.Popen(argv, stderr=errors, **kwargs))
+            processes.callback(lambda: process.terminate() if process.poll() is None else None)
+            return process
 
-
-def toml_value(value):
-    if isinstance(value, dict):
-        return "{ " + ", ".join(f"{key} = {toml_value(item)}" for key, item in value.items()) + " }"
-    if isinstance(value, list):
-        return "[" + ", ".join(map(toml_value, value)) + "]"
-    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
+        exporter = start(['nix-store', '--export', *missing], stdout=subprocess.PIPE)
+        compressor = start(['gzip', '-1'], stdin=exporter.stdout, stdout=subprocess.PIPE)
+        exporter.stdout.close()
+        importer = start(ssh + [command], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        try:
+            importer.stdin.write((password + '\n').encode())
+            importer.stdin.flush()
+            sent = copy_with_progress(compressor.stdout, importer.stdin,
+                                      lambda message: status(f'{label} · {message}'),
+                                      interval=0.5 if screen else 15)
+            importer.stdin.close()
+            status(f'{label} · {transfer_size(sent)} · изчакване на отдалечения import…')
+            codes = [importer.wait(), compressor.wait(), exporter.wait()]
+        except BrokenPipeError:
+            with suppress(BrokenPipeError):
+                importer.stdin.close()
+            codes = [1]
+        if any(codes):
+            errors.seek(0, os.SEEK_END)
+            errors.seek(max(0, errors.tell() - 8192))
+            raise PreparationError('Прехвърлянето спря преди активация.\n'
+                                   + plain_output(errors.read().decode(errors='replace')).strip())
+    elapsed = monotonic() - started
+    duration = f'{elapsed:.1f} s' if elapsed >= 1 else 'под 1 s'
+    return f'Трансфер: {len(missing)} store paths · {transfer_size(sent)} (gzip) · {duration}.'
 
 
 def render_machine(original, changes):
@@ -222,7 +247,7 @@ def edit(deployment, revision):
     requested_source = pinned_source(Path.cwd(), f"github:cheirekov/nix2office/{revision}") if revision else None
     selected_source = requested_source or source
     update = (UpdateCheck("Избрана е точна ревизия от командата.")
-              if requested_source else checked_update(source))
+              if requested_source else checked_update(source, include_previous=True))
     capabilities = {}
     default = "overview"
     status = update.message
@@ -256,7 +281,7 @@ def edit(deployment, revision):
             *([Section("comma", "Временни приложения",
                        "Comma · включено" if machine["tools"]["comma"] else "Comma · изключено")]
               if machine["role"] != "thin" else []),
-            Section("update", "Обновяване", f"{pin_label}\n{update.message}"),
+            Section("update", "Обновяване", f"{pin_label} · {update.label(selected_source)}\n{update.message}"),
             Section("review", "Преглед и build", "Прегледай промените и потвърди локалния build"),
         ]
         if machine["role"] == "thin":
@@ -321,29 +346,60 @@ def edit(deployment, revision):
             elif section == "comma":
                 draft["tools"]["comma"] = ask(q.confirm("Comma с готов малък индекс?", default=draft["tools"]["comma"]))
             elif section == "update":
-                target = requested_source or update.source or helper_source()
-                preview = target if candidate == source else candidate
-                q.details = revision_report(Revision(preview), draft, previous=Revision(source), before=before)
+                target = requested_source or update.source
+                if target is None:
+                    with suppress(PreparationError):
+                        target = helper_source()
+                preview = target if target and candidate == source else candidate
+                package_updates = {}
+                names = selected_packages(draft)
+                lines = []
+                if names:
+                    try:
+                        with q.operation("Проверка за обновявания извън nixpkgs"):
+                            package_updates, lines = check_updates(candidate, draft, names)
+                    except ConfigError:
+                        lines = ["Избери съвместима ревизия на Nix2office, за да провериш тези пакети."]
+                    lines = ["Пакети извън nixpkgs", *lines, ""]
+                if target is None:
+                    lines.extend(("Ревизията на стартирания помощник е недостъпна за избор.", ""))
+                q.details = "\n".join([
+                    *lines, revision_report(Revision(preview), draft, previous=Revision(source), before=before),
+                ])
+                choices = []
+                if package_updates:
+                    choices.append(q.Choice("Добави обновяванията на пакетите към прегледа", value="upstream"))
                 if requested_source:
-                    status = f"Избран е pin от --revision · {target}"
+                    status = f"Избрана ревизия от командата · {Revision(target).label}"
+                    if names:
+                        choices.append(q.Choice("Запази избраните версии", value=candidate))
                 else:
-                    choices = [
-                        q.Choice(f"Запази deployment pin · {source}", value=source),
-                    ]
-                    if target != source:
-                        label = "Проверена ревизия от main" if update.source else "Ревизия на стартирания помощник"
-                        choices.append(q.Choice(f"{label} · {target}", value=target))
-                    if candidate not in (source, target):
-                        choices.append(q.Choice(f"Запази избраната ревизия · {candidate}", value=candidate))
+                    choices.append(q.Choice(f"Текуща ревизия · {update.label(source)}", value=source))
+                    dated_sources = {item.source for item in (*update.newer, *update.previous)}
+                    choices.extend(q.Choice(f"По-нова проверена · {item.label}", value=item.source)
+                                   for item in update.newer)
+                    choices.extend(q.Choice(f"По-стара проверена · {item.label}", value=item.source)
+                                   for item in update.previous)
+                    if target and target != source and target not in dated_sources:
+                        choices.append(q.Choice(f"Ревизия на помощника · {Revision(target).label}", value=target))
+                    if candidate not in (source, target) and candidate not in dated_sources:
+                        choices.append(q.Choice(f"Избрана ревизия · {Revision(candidate).label}", value=candidate))
                     choices.append(q.Choice("Въведи точна Git ревизия", value="custom"))
-                    selection = ask(q.select("Ревизия за следващия build:", choices=choices, default=candidate))
-                    if selection == "custom":
+                if choices:
+                    label = "Обновяване за следващия build" if package_updates else "Ревизия за следващия build:"
+                    selection = ask(q.select(label, choices=choices, default="upstream" if package_updates else candidate))
+                    if selection == "upstream":
+                        draft["apps"]["upstream_pins"].update(package_updates)
+                        default = "review"
+                        status = "Обновяванията са добавени. F10 отваря общия преглед."
+                    elif selection == "custom":
                         q.details = ""
                         if explicit := pick_explicit_revision(q):
                             candidate = explicit
                     else:
                         candidate = selection
             elif section == "review":
+                require_upstream_pins(candidate, machine["apps"]["upstream_pins"])
                 if machine["role"] != "thin" and machine["apps"]["packages"]:
                     if candidate not in capabilities:
                         capabilities[candidate] = supports_packages(candidate)
@@ -397,16 +453,185 @@ def edit(deployment, revision):
         raise PreparationError("Deployment файловете са променени. Отвори отново прегледа.")
     updated_machine = render_machine(original_machine, changes)
     if new_secret:
-        prepare_rustdesk_secret(machine, deployment)
+        prepare_rustdesk_secret(machine, deployment, menus=q)
     if new_rdp_secret:
-        prepare_rdp_secret(machine, deployment)
-    if updated_machine != original_machine:
-        _write(machine_path, updated_machine)
+        prepare_rdp_secret(machine, deployment, menus=q)
     if selected_source != source:
         start, end = source_line.span(2)
         _write(flake_path, original_flake[:start] + json.dumps(selected_source) + original_flake[end:])
-    print(f"Ревизия за build: {selected_source}")
+    if updated_machine != original_machine:
+        _write(machine_path, updated_machine)
     return machine
+
+
+def trusted_address(known_hosts):
+    records = [line.split() for line in known_hosts.splitlines()
+               if line.strip() and not line.lstrip().startswith("#")]
+    if len(records) == 1 and len(records[0]) >= 3:
+        address, algorithm = records[0][:2]
+        if algorithm == "ssh-ed25519" and TARGET.fullmatch("admin@" + address):
+            return address
+    return ""
+
+
+def target_command(deployment, machine, args, q, temporary):
+    known = deployment / "known_hosts"
+    if not known.is_file():
+        raise PreparationError("Липсва .deployment/known_hosts. Провери SSH ключа на машината.")
+    target, identity, agent = args.target, args.identity, args.ssh_agent
+    if args.socket and not target:
+        raise PreparationError("За готова SSH връзка посочи и --target admin@HOST.")
+    original = known.read_text() if q else ""
+    saved = trusted_address(original)
+    ssh_known = known
+    if q:
+        ssh_known = temporary / "known_hosts"
+        _write(ssh_known, original)
+        q.section = "Връзка с машината"
+        q.details = f'Машина: {machine["hostname"]} · SSH потребител: admin'
+        if not args.socket:
+            address = q.text("IP адрес или DNS име:", default=target.split("@", 1)[1] if target else saved,
+                             validate=lambda value: bool(TARGET.fullmatch("admin@" + value))
+                             or "Въведи IP адрес или DNS име.").ask()
+            if address is None:
+                return None, "", ""
+            target = "admin@" + address
+        if not (identity or agent or args.socket):
+            public = machine["admin"]["ssh_public_key"]
+            match = agent_keys().get(fingerprint(public)) if public else None
+            if match:
+                key, agent_socket = match
+                identity = temporary / "admin.pub"
+                _write(identity, key + "\n")
+                agent = Path(agent_socket)
+            else:
+                q.details = "Записаният ключ за admin не е открит в достъпните SSH агенти."
+                path = q.text("Път до SSH ключ (празно за стандартния SSH избор):").ask()
+                if path is None:
+                    return None, "", ""
+                if path.strip():
+                    identity = Path(path.strip())
+    ssh = ["ssh", "-F", "/dev/null", "-o", "StrictHostKeyChecking=yes",
+           "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no",
+           "-o", "UserKnownHostsFile=" + str(ssh_known), "-o", "BatchMode=yes",
+           "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]
+    if args.socket:
+        ssh += ["-S", str(args.socket.expanduser().resolve())]
+    if identity:
+        ssh += ["-o", "IdentitiesOnly=yes", "-i", str(identity.expanduser().resolve())]
+    if agent:
+        ssh += ["-o", "IdentityAgent=" + str(agent.expanduser().resolve())]
+    if q and saved and target != "admin@" + saved and not args.socket:
+        # Keep checking the installed machine's original key at the edited address.
+        ssh += ["-o", "HostKeyAlias=" + saved]
+    return ssh + [target], saved, original
+
+
+def apply_system(system, deployment, machine, args, q=None):
+    if not (os.isatty(0) and os.isatty(2)):
+        raise PreparationError("Активацията изисква интерактивен терминал.")
+    with TemporaryDirectory(prefix="nix2office-maintain-") as directory:
+        ssh, saved, original = target_command(deployment, machine, args, q, Path(directory))
+        if ssh is None:
+            return None
+        with q.operation("Проверка на SSH и активната система") if q else nullcontext() as screen:
+            execute = screen.run if screen else run
+
+            def inspect(command, screen):
+                options = dict(capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                result = screen.run(ssh + [command], **options) if screen else remote(ssh, command, **options)
+                return result.stdout.strip()
+
+            actual = inspect("test -e /etc/NIXOS && test ! -e /iso && hostname", screen)
+            if actual != machine["hostname"]:
+                raise PreparationError("Името на машината не съвпада. Прехвърлянето не е започнало.")
+            old = inspect("readlink -f /run/current-system", screen)
+            if not SYSTEM_PATH.fullmatch(old):
+                raise PreparationError("Невалиден път на активната система.")
+            if q and saved and ssh[-1] != "admin@" + saved and not args.socket:
+                known = deployment / "known_hosts"
+                if known.read_text() != original:
+                    raise PreparationError("SSH записът е редактиран. Отвори отново поддръжката.")
+                updated = re.sub(r"(?m)^" + re.escape(saved) + r"(?=\s)", ssh[-1].split("@", 1)[1], original, count=1)
+                _write(known, updated)
+            difference = ""
+            if Path(old).exists():
+                command = ["nix", "store", "diff-closures", old, str(system)]
+                if screen:
+                    difference = plain_output(execute(command, capture_output=True, text=True).stdout)
+                else:
+                    execute(command)
+        report = f"Цел: {actual} ({ssh[-1]})\nАктивна: {old}\nГотова: {system}"
+        if q:
+            q.section = "Прилагане на машината"
+            q.details = report + ("\n\n" + difference if difference else "")
+            answer = q.text(f"За прилагане въведи {actual}:").ask()
+            if answer is None or answer.strip() != actual:
+                return None
+            password = q.password("Sudo парола за admin:",
+                                  validate=lambda value: bool(value) and all(c.isprintable() for c in value)
+                                  or "Въведи паролата без контролни символи.").ask()
+            if password is None:
+                return None
+        else:
+            print("Текуща система: " + old)
+            if input("За прилагане въведи hostname " + actual + ": ").strip() != actual:
+                print("Отказано. Готовият build е запазен.")
+                return None
+            password = getpass.getpass("Sudo парола за admin (не се записва): ")
+
+        def sudo(command, screen=None):
+            if screen:
+                return screen.run(ssh + ["sudo -k -S -p '' -- " + command],
+                                  input=password + "\n", capture_output=True, text=True)
+            return remote(ssh, "sudo -k -S -p '' -- " + command, input=password + "\n", text=True)
+
+        quote = shlex.quote
+        try:
+            with q.operation("Прилагане на " + actual) if q else nullcontext() as screen:
+                if screen:
+                    screen.status("Проверка на sudo…")
+                sudo("true", screen)
+                if screen:
+                    receipt = transfer(system, ssh, password, screen)
+                    screen.status("Активация на новата генерация…\n" + receipt)
+                else:
+                    transfer(system, ssh, password)
+                    print("Предишна система за възстановяване: " + old, flush=True)
+                command = ('set -eu; test "$(readlink -f /run/current-system)" = ' + quote(old) + '; '
+                           'nix-store -qR ' + quote(str(system)) + ' >/dev/null; '
+                           'nix-env --profile /nix/var/nix/profiles/system --set ' + quote(str(system)) + '; '
+                           + quote(str(system) + "/bin/switch-to-configuration") + " switch")
+                try:
+                    sudo("sh -c " + quote(command), screen)
+                    if screen:
+                        screen.status("Проверка на активната генерация…\n" + receipt)
+                    if inspect("readlink -f /run/current-system", screen) != str(system):
+                        raise PreparationError("Активната генерация не съвпада с очакваната.")
+                except (OSError, subprocess.SubprocessError, PreparationError, KeyboardInterrupt) as error:
+                    raise PreparationError(f"Активацията може да е частична. Провери активната система.\n"
+                                           f"При нужда избери предишната генерация от boot менюто: {old}\n"
+                                           f"{error}") from None
+            result = f"Обновено успешно: {actual}\nАктивна: {system}\nПредишна: {old}"
+            if q:
+                result = receipt + "\n" + result
+                q.section = "Обновено успешно"
+                q.details = result
+                if q.confirm(f"Да рестартирам ли {actual}?", default=False).ask() is True:
+                    try:
+                        with q.operation("Заявка за рестарт") as screen:
+                            command = ('test "$(readlink -f /run/current-system)" = ' + quote(str(system))
+                                       + ' && test "$(readlink -f /nix/var/nix/profiles/system)" = '
+                                       + quote(str(system)) + ' && systemctl reboot --no-block')
+                            sudo("sh -c " + quote(command), screen)
+                        result += "\nЗаявката за рестарт е приета."
+                    except (KeyboardInterrupt, OSError, subprocess.SubprocessError):
+                        result += "\nНе е потвърдено приемането на заявката за рестарт. Провери машината."
+                return result
+            print("Обновено успешно. При нов kernel рестартирайте в удобен момент.")
+            return result
+        finally:
+            del password
 
 
 def main():
@@ -422,16 +647,22 @@ def main():
     p.add_argument('--identity',type=Path,help='SSH identity/public selector')
     p.add_argument('--ssh-agent',type=Path,help='SSH agent socket, e.g. GPG agent for YubiKey')
     a=p.parse_args()
-    if a.apply and (not a.target or not re.fullmatch(r'admin@[A-Za-z0-9][A-Za-z0-9.-]*',a.target)):
-        p.error('--apply requires --target admin@HOST')
-    if a.revision and not re.fullmatch('[0-9a-f]{40}',a.revision):
-        p.error('--revision must have 40 lowercase hexadecimal digits')
+    if a.target and not TARGET.fullmatch(a.target):
+        p.error("--target expects admin@HOST")
+    if a.revision and not re.fullmatch("[0-9a-f]{40}", a.revision):
+        p.error("--revision must have 40 lowercase hexadecimal digits")
+    q = None
+    session = ExitStack()
     try:
-        d=a.deployment.expanduser().absolute()
-        interactive = a.edit or (
-            not (a.no_edit or a.revision) and os.isatty(0) and os.isatty(1)
-        )
+        d = a.deployment.expanduser().absolute()
+        interactive = a.edit or (not (a.no_edit or a.revision) and os.isatty(0) and os.isatty(1))
+        if a.apply and not (interactive or a.target):
+            p.error("--apply requires --target admin@HOST outside the dashboard")
         if interactive:
+            import questionary
+
+            session.enter_context(dashboard_session())
+            q = TerminalMenus(questionary, "Поддръжка")
             machine = edit(d, a.revision)
         else:
             machine = load_machine(d/'machine.toml')
@@ -442,61 +673,44 @@ def main():
                 show_package_changes(catalog, d/'flake.lock', packages, packages)
             prepare(machine, d, source, update=True, catalog=catalog)
             summary(machine)
-        result=d/'result-maintenance'
-        run(['nix','build','--option','builders','','--out-link',str(result),
-             f'{d}#nixosConfigurations.{machine["hostname"]}.config.system.build.toplevel'])
-        system=result.resolve(strict=True)
-        if not re.fullmatch(r'/nix/store/[a-z0-9]{32}-nixos-system-[A-Za-z0-9.+_-]+',str(system)):
-            raise PreparationError('Unexpected system output path.')
-        print('Готов build: '+str(system))
-        if not a.apply:
-            print('Системата на офис машината не е променена. За прилагане: --apply --target admin@HOST.')
-            return 0
-        known=d/'known_hosts'
-        if not known.is_file():
-            raise PreparationError('Missing deployment known_hosts; verify the installed SSH host key first.')
-        ssh=['ssh','-F','/dev/null','-o','StrictHostKeyChecking=yes','-o','UserKnownHostsFile='+str(known),
-             '-o','BatchMode=yes','-o','ConnectTimeout=10']
-        if a.socket: ssh += ['-S',str(a.socket.expanduser().resolve())]
-        if a.identity: ssh += ['-o','IdentitiesOnly=yes','-i',str(a.identity.expanduser().resolve())]
-        if a.ssh_agent: ssh += ['-o','IdentityAgent='+str(a.ssh_agent.expanduser().resolve())]
-        ssh += [a.target]
-        actual=remote(ssh,'test -e /etc/NIXOS && test ! -e /iso && hostname',capture_output=True,text=True).stdout.strip()
-        if actual != machine['hostname']:
-            raise PreparationError('Target hostname/live-environment check failed; no transfer or activation.')
-        old=remote(ssh,'readlink -f /run/current-system',capture_output=True,text=True).stdout.strip()
-        if not re.fullmatch(r'/nix/store/[a-z0-9]{32}-nixos-system-[A-Za-z0-9.+_-]+',old):
-            raise PreparationError('Invalid current system path.')
-        print('Текуща система: '+old)
-        if Path(old).exists():
-            run(['nix','store','diff-closures',old,str(system)])
-        if not os.isatty(0) or not os.isatty(2):
-            raise PreparationError('Activation requires an interactive terminal for confirmation and password.')
-        if input('За прилагане въведи hostname '+actual+': ').strip() != actual:
-            print('Отказано; готовият build е запазен.')
-            return 0
-        password=getpass.getpass('Sudo парола за admin (не се записва): ')
-        # Verify before any binary stream; a wrong password cannot consume NAR data.
-        remote(ssh,"sudo -k -S -p '' -- true",input=password+'\n',text=True)
-        try:
-            transfer(system,ssh,password)
-            q=shlex.quote
-            command='set -eu; test "$(readlink -f /run/current-system)" = '+q(old)+'; '
-            command+='nix-store -qR '+q(str(system))+' >/dev/null; '
-            command+='nix-env --profile /nix/var/nix/profiles/system --set '+q(str(system))+'; '
-            command+=q(str(system)+'/bin/switch-to-configuration')+' switch'
-            print('Предишна система за възстановяване: '+old,flush=True)
-            remote(ssh,"sudo -k -S -p '' -- sh -c "+q(command),input=password+'\n',text=True)
-        finally:
-            del password
-        active=remote(ssh,'readlink -f /run/current-system',capture_output=True,text=True).stdout.strip()
-        if active != str(system):
-            raise PreparationError('Activation did not leave the expected active system; inspect before retrying.')
-        print('Обновено успешно. При нов kernel рестартирайте в удобен момент.')
+        result = d / "result-maintenance"
+        with q.operation("Локален build") if q else nullcontext() as screen:
+            execute = screen.run if screen else run
+            execute(["nix", "build", "--option", "builders", "", "--out-link", str(result),
+                     f'{d}#nixosConfigurations.{machine["hostname"]}.config.system.build.toplevel'])
+            system = result.resolve(strict=True)
+            if not SYSTEM_PATH.fullmatch(str(system)):
+                raise PreparationError("Неочакван път на готовата генерация.")
+        if q:
+            q.section = "Готов локален build"
+            built = f"Готова генерация: {system}"
+            q.details = built + "\n\n" + q.details
+            apply_label = f'Приложи на {machine["hostname"]}'
+            action = q.select("Следващо действие:", choices=["Завърши с локалния build", apply_label],
+                              default=apply_label if a.apply else "Завърши с локалния build").ask()
+            if action == apply_label:
+                result_text = apply_system(system, d, machine, a, q)
+                q.result("Резултат от поддръжката", result_text or built + "\nПрилагането е отменено.")
+        else:
+            print("Готов build: " + str(system))
+            if a.apply:
+                apply_system(system, d, machine, a)
+            else:
+                print("Системата на офис машината не е променена. За прилагане: --apply --target admin@HOST.")
         return 0
-    except (KeyboardInterrupt,EOFError):
-        print('Отказано.');return 130
-    except (ConfigError,PreparationError,OSError,subprocess.CalledProcessError) as e:
-        print('Поддръжката спря: '+(str(e) if isinstance(e,(ConfigError,PreparationError)) else type(e).__name__))
-        print('Не използвайте #install за поправка на обновяване. При частична activation изберете предишна генерация от boot менюто.')
+    except (KeyboardInterrupt, EOFError):
+        if q:
+            if q.details:
+                q.result("Прекъснато", q.details)
+        else:
+            print("Отказано.")
+        return 130
+    except (ConfigError, PreparationError, OSError, subprocess.SubprocessError) as error:
+        message = str(error) if isinstance(error, (ConfigError, PreparationError)) else type(error).__name__
+        if q:
+            q.result("Поддръжката спря", message + "\n\n" + q.details)
+        else:
+            print("Поддръжката спря: " + message)
         return 1
+    finally:
+        session.close()

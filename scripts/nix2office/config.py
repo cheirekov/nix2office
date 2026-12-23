@@ -16,6 +16,8 @@ class ConfigError(ValueError):
 
 CATALOG = json.loads(Path(__file__).with_name("catalog.json").read_text())
 MANAGED_APPS = json.loads(Path(__file__).with_name("managed-apps.json").read_text())
+UPSTREAM_PACKAGES = json.loads(Path(__file__).with_name("upstream-packages.json").read_text())
+RELEASE_VERSION = r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}"
 PACKAGE_ATTR = r"[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*"
 KIOSK_CLIENTS = json.loads(Path(__file__).with_name("kiosk-clients.json").read_text())
 
@@ -34,7 +36,7 @@ DEFAULTS = {
     "fonts": {"microsoft_core": False, "office_fallbacks": True},
     "devices": {"bluetooth": False, "unfree_firmware": False},
     "user": {"name": "office", "full_name": "Офис", "email": ""},
-    "apps": {"browser": "firefox-esr", "office": "libreoffice", "pdf_editor": "pdfarranger", "nextcloud": True, "artcraft": False, "extra": [], "packages": []},
+    "apps": {"browser": "firefox-esr", "office": "libreoffice", "pdf_editor": "pdfarranger", "nextcloud": True, "artcraft": False, "extra": [], "packages": [], "upstream_pins": {}},
     "keyboard": {"bulgarian": "phonetic"},
     "sharing": {"mode": "client", "workgroup": "WORKGROUP", "folder": "Shared", "network": "0.0.0.0/0", "read_only": False},
     "vpn": {"wireguard": True, "tailscale": False, "zerotier": False, "zerotier_networks": []},
@@ -215,6 +217,15 @@ def validate_machine(raw):
             raise ConfigError(f"apps.packages: {attr}: използвай «{route}».")
     if len(set(packages)) != len(packages):
         raise ConfigError("apps.packages: expected unique nixpkgs attribute paths.")
+    pins = m["apps"]["upstream_pins"]
+    if not isinstance(pins, dict) or set(pins) - UPSTREAM_PACKAGES.keys():
+        raise ConfigError("apps.upstream_pins: очакват се познати пакети извън nixpkgs.")
+    for name, pin in pins.items():
+        field = f"apps.upstream_pins.{name}"
+        if not isinstance(pin, dict) or set(pin) != {"version", "hash"}:
+            raise ConfigError(f"{field} изисква версия и SHA-256.")
+        pattern(pin["version"], field + ".version", RELEASE_VERSION)
+        pattern(pin["hash"], field + ".hash", r"sha256-[A-Za-z0-9+/]{43}=")
     if type(m["tools"]["comma"]) is not bool:
         raise ConfigError("tools.comma: expected true or false.")
     for key, value in m["fonts"].items():
@@ -378,6 +389,14 @@ def load_machine(path):
         raise ConfigError(f"Cannot read machine.toml ({type(e).__name__}); check its syntax and location.") from None
 
 
+def toml_value(value):
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{key} = {toml_value(item)}" for key, item in value.items()) + " }"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(toml_value, value)) + "]"
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
+
+
 def dump_machine(machine):
     m = validate_machine(machine)
     nl = chr(10)
@@ -391,14 +410,14 @@ def dump_machine(machine):
         lines.extend(("", f"[{section}]"))
         arrays_of_tables = {}
         for key, value in values.items():
-            if section == "apps" and key == "packages" and not value:
+            if section == "apps" and key in ("packages", "upstream_pins") and not value:
                 continue
             if section == "thin_client" and key in ("kep_provider", "usb_storage", "allow_other_account", "allow_personal_connections", "aws_workspaces", "native_clients") and not value:
                 continue
             if isinstance(value, list) and value and isinstance(value[0], dict):
                 arrays_of_tables[key] = value
             else:
-                lines.append(f"{key} = {json.dumps(value, ensure_ascii=False)}")
+                lines.append(f"{key} = {toml_value(value)}")
         for key, items in arrays_of_tables.items():
             for item in items:
                 lines.extend(("", f"[[{section}.{key}]]"))

@@ -1,5 +1,11 @@
 """Terminal screens shared by configuration, installation and maintenance."""
+from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
+import re
+import subprocess
+from textwrap import wrap
+from time import monotonic
 
 
 SCREEN_STYLE = {
@@ -8,6 +14,69 @@ SCREEN_STYLE = {
     "help": "reverse",
     "detail-title": "bold",
 }
+ANSI_SEQUENCE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def plain_output(text):
+    return "".join(c for c in ANSI_SEQUENCE.sub("", text) if c.isprintable() or c in "\n\t")
+
+
+def transfer_size(size):
+    if size < 1024:
+        return f"{size} B"
+    if size < 2**20:
+        return f"{size / 1024:.1f} KiB"
+    return f"{size / 2**20:.1f} MiB"
+
+
+def copy_with_progress(source, target, report, *, interval):
+    """Report compressed bytes written to the transport, with no total-size estimate."""
+    started = last_report = monotonic()
+    sent = 0
+    while chunk := source.read1(128 * 1024):
+        target.write(chunk)
+        sent += len(chunk)
+        now = monotonic()
+        if now - last_report >= interval:
+            elapsed = now - started
+            mib = sent / 2**20
+            report(f"Изпратени {transfer_size(sent)} · {mib / elapsed:.1f} MiB/s · {elapsed:.0f} s")
+            last_report = now
+    return sent
+
+
+class DashboardOutput:
+    """Give each renderer a fresh frame inside one dashboard terminal buffer."""
+
+    def __init__(self, output):
+        self.output = output
+
+    def __getattr__(self, name):
+        return getattr(self.output, name)
+
+    def enter_alternate_screen(self):
+        self.output.cursor_goto(1, 1)
+        self.output.erase_down()
+
+    def quit_alternate_screen(self):
+        # Only the owning dashboard session restores the original terminal.
+        pass
+
+
+@contextmanager
+def dashboard_session():
+    from prompt_toolkit.application import create_app_session, get_app_session
+
+    output = get_app_session().output
+    with create_app_session(output=DashboardOutput(output)):
+        output.enter_alternate_screen()
+        try:
+            yield
+        finally:
+            output.reset_attributes()
+            output.show_cursor()
+            output.quit_alternate_screen()
+            output.flush()
 
 
 class TerminalMenus:
@@ -87,6 +156,85 @@ class TerminalMenus:
     def confirm(self, *args, **kwargs):
         return self._field("confirm", *args, **kwargs)
 
+    def password(self, *args, **kwargs):
+        return self._field("password", *args, **kwargs)
+
+    def result(self, title, details):
+        self.section = title
+        self.details = details
+        self.select("Резултат", choices=["Затвори"]).ask()
+
+    @contextmanager
+    def operation(self, title):
+        from prompt_toolkit.application import get_app_session
+
+        output = get_app_session().output
+        screen = OperationScreen(output, f"Nix2office · {self.title} · {title}")
+        output.enter_alternate_screen()
+        output.hide_cursor()
+        try:
+            screen.status(title)
+            yield screen
+        finally:
+            self.details = "\n".join(filter(None, (screen.message, *screen.lines)))
+            output.show_cursor()
+            output.quit_alternate_screen()
+            output.flush()
+
+
+class OperationScreen:
+    """Show bounded command output while a synchronous operation owns the terminal."""
+
+    def __init__(self, output, heading):
+        self.output = output
+        self.heading = heading
+        self.message = ""
+        self.lines = deque(maxlen=50)
+        self.last_draw = 0.0
+
+    def draw(self, *, force=False):
+        now = monotonic()
+        if not force and now - self.last_draw < 0.15:
+            return
+        self.last_draw = now
+        size = self.output.get_size()
+        width = max(1, size.columns - 1)
+        status = [line for part in self.message.splitlines() for line in wrap(plain_output(part), width=width)]
+        remaining = max(0, size.rows - len(status) - 1)
+        tail = list(self.lines)[-remaining:] if remaining else []
+        self.output.cursor_goto(1, 1)
+        self.output.erase_down()
+        for index, line in enumerate([self.heading, *status, *tail][:size.rows], start=1):
+            self.output.cursor_goto(index, 1)
+            self.output.write(plain_output(line)[:width])
+        self.output.flush()
+
+    def status(self, message):
+        self.message = message
+        self.draw(force=True)
+
+    def run(self, command, **kwargs):
+        if kwargs.get("capture_output"):
+            if "input" not in kwargs:
+                kwargs.setdefault("stdin", subprocess.DEVNULL)
+            result = subprocess.run(command, **kwargs)
+            if result.returncode:
+                self.lines.extend(plain_output(result.stderr or "").splitlines()[-50:])
+                result.check_returncode()
+            return result
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors="replace", stdin=subprocess.DEVNULL) as process:
+            try:
+                for line in process.stdout:
+                    self.lines.append(plain_output(line.rstrip()))
+                    self.draw()
+                code = process.wait()
+            except BaseException:
+                process.terminate()
+                raise
+        if code:
+            raise subprocess.CalledProcessError(code, command)
+
 
 @dataclass(frozen=True)
 class Section:
@@ -97,14 +245,14 @@ class Section:
 
 def choose_section(title, subtitle, entries, *, default=None, shortcut=None):
     """Return a section key, or None when the operator closes the dashboard."""
-    from prompt_toolkit.application import Application
+    from prompt_toolkit.application import Application, get_app_session
     from prompt_toolkit.formatted_text import FormattedText
     from prompt_toolkit.key_binding import KeyBindings
     from prompt_toolkit.layout import Layout, Window
     from prompt_toolkit.layout.containers import DynamicContainer, HSplit, VSplit
     from prompt_toolkit.layout.controls import FormattedTextControl
     from prompt_toolkit.layout.dimension import Dimension
-    from prompt_toolkit.output import ColorDepth, create_output
+    from prompt_toolkit.output import ColorDepth
     from prompt_toolkit.styles import Style
     from prompt_toolkit.widgets import RadioList
 
@@ -112,7 +260,7 @@ def choose_section(title, subtitle, entries, *, default=None, shortcut=None):
     choices = [(entry.key, entry.label.ljust(label_width + 1)) for entry in entries]
     selection = RadioList(choices, default=default, open_character="", close_character="",
                           select_character=" ", show_cursor=False, show_scrollbar=True)
-    output = create_output()
+    output = get_app_session().output
     bindings = KeyBindings()
 
     # RadioList handles Enter itself; the dashboard opens the selected section.
