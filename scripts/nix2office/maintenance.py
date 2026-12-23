@@ -252,7 +252,7 @@ def edit(deployment, revision):
               if requested_source else checked_update(source, include_previous=True))
     capabilities = {}
     default = "overview"
-    status = f"Nix2office · {update.message}"
+    status = "За nixpkgs и Craft отвори „Обновяване“."
 
     while True:
         pin_label = "Текуща ревизия на deployment-а"
@@ -262,10 +262,10 @@ def edit(deployment, revision):
         offers = []
         if update.source and selected_source != update.source:
             offers.append(Section("update_only", "Нова ревизия на Nix2office",
-                                  "Избери проверената ревизия и прегледай версиите.\n" + update.message))
+                                  "Избери проверената ревизия на проекта и прегледай системния nixpkgs."))
             if machine["role"] != "thin":
                 offers.append(Section("update_apps", "Обнови и редактирай програми",
-                                      "Отвори каталога на проверената ревизия.\n" + update.message))
+                                      "Отвори каталога на проверената ревизия на проекта."))
         selected_apps = machine["apps"]["extra"] + machine["apps"]["packages"]
         entries = [
             Section("overview", "Обобщение", f'{machine["hostname"]} · {machine["role"]} · {pin_label}'),
@@ -393,7 +393,7 @@ def edit(deployment, revision):
                                                (" и пакетите към прегледа" if package_updates else " към прегледа"),
                                                value="system"))
                 if requested_source:
-                    status = f"Избрана ревизия от командата · {Revision(target).label}"
+                    status = "Избрана ревизия на Nix2office от командата."
                     if names or new_system:
                         choices.append(q.Choice("Запази избраните версии", value=candidate))
                 else:

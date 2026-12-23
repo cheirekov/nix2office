@@ -114,7 +114,7 @@ class RescueBoundaries(unittest.TestCase):
         if choose_newer:
             self.assertEqual(wizard.call_args.args[1], new_source)
             self.assertEqual(select.call_args.kwargs['default'], old_source)
-            self.assertIn("2026-12-20 (bbbbbbbbbbbb)", [choice.title for choice in select.call_args.kwargs['choices']][1])
+            self.assertIn("Проверен Nix2office · bbbbbbbbbbbb", [choice.title for choice in select.call_args.kwargs['choices']][1])
         return calls
 
     def test_unconfirmed_host_never_authenticates_or_builds(self):

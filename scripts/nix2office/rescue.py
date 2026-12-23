@@ -12,7 +12,7 @@ from .draft import directory, load, save
 from .config import ConfigError, load_machine
 from .deployment import PreparationError, check_destination, pinned_source, prepare
 from .hardware import probe
-from .revisions import Revision, checked_update
+from .revisions import Revision, checked_update, source_sha
 from .system_updates import check_system_update
 from .tui import INSTALL_PROGRESS_PREFIX, TerminalMenus
 from .wizard import Cancelled, wizard
@@ -59,11 +59,12 @@ def install(args):
         q.details = revision_options.message if not revision_options.newer else ""
         if revision_options.newer:
             q.section = "Система"
-            q.details = revision_options.message
-            choices = [q.Choice(f"Запази текущата · {revision_options.label(source)}", value=source)]
-            choices.extend(q.Choice(f"Проверена ревизия · {option.label}", value=option.source)
+            q.details = "Следва отделен избор на системния nixpkgs."
+            short_source = (source_sha(source) or source.rsplit("/", 1)[-1])[:12]
+            choices = [q.Choice(f"Запази текущия Nix2office · {short_source}", value=source)]
+            choices.extend(q.Choice(f"Проверен Nix2office · {option.source.rsplit('/', 1)[-1][:12]}", value=option.source)
                            for option in revision_options.newer)
-            source = ask(q.select("Има по-нова проверена ревизия. Избери база за инсталацията.",
+            source = ask(q.select("Има по-нова проверена ревизия на Nix2office.",
                                   choices=choices, default=source))
             q.details = ""
             q.section = ""
