@@ -1,5 +1,6 @@
 """Identify the pinned base and compare selected application versions."""
 import json
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -12,7 +13,8 @@ from .config import ConfigError
 from .software import locked_nixpkgs, nix_json
 
 
-PROJECT_API = "https://api.github.com/repos/cheirekov/nix2office"
+PROJECT_REPOSITORY = "cheirekov/nix2office"
+GITHUB_TOKEN = os.environ.pop("NIX2OFFICE_GITHUB_TOKEN", "").strip()
 SHA = re.compile(r"[a-f0-9]{40}")
 
 
@@ -38,11 +40,18 @@ class UpdateCheck:
         return sha[:12] if sha else source
 
 
-def _github_json(path):
-    request = Request(PROJECT_API + path, headers={"Accept": "application/vnd.github+json",
-                                                   "User-Agent": "nix2office-maintain"})
+def github_json(repository, path):
+    request = Request(f"https://api.github.com/repos/{repository}{path}",
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "nix2office"})
+    if GITHUB_TOKEN:
+        # Keep the optional credential on the original HTTPS API request.
+        request.add_unredirected_header("Authorization", f"Bearer {GITHUB_TOKEN}")
     with urlopen(request, timeout=4) as response:
         return json.load(response)
+
+
+def _github_json(path):
+    return github_json(PROJECT_REPOSITORY, path)
 
 
 def _dated_sha(sha, timestamp):

@@ -1,8 +1,9 @@
 """Verify the checked main update policy without network access."""
+import io
 import unittest
 from unittest.mock import patch
 
-from nix2office.revisions import checked_update, public_revision
+from nix2office.revisions import checked_update, github_json, public_revision
 
 
 OLD = "a" * 40
@@ -13,6 +14,15 @@ RUN = {"head_sha": NEW, "head_branch": "main", "event": "push",
 
 
 class UpdateCheckTests(unittest.TestCase):
+    def test_api_credential_is_limited_to_the_original_request(self):
+        with patch("nix2office.revisions.GITHUB_TOKEN", "TEST_TOKEN"), \
+                patch("nix2office.revisions.urlopen", return_value=io.StringIO("{}")) as open_api:
+            self.assertEqual(github_json("storytold/wordcraft", "/releases/latest"), {})
+        request = open_api.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.github.com/repos/storytold/wordcraft/releases/latest")
+        self.assertEqual(request.unredirected_hdrs.get("Authorization"), "Bearer TEST_TOKEN")
+        self.assertNotIn("Authorization", request.headers)
+
     def test_local_git_revision_can_update_to_checked_main(self):
         with patch("nix2office.revisions._github_json", side_effect=[
             {"workflow_runs": [RUN]}, {"status": "ahead"},

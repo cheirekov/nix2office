@@ -43,6 +43,12 @@ nix run --refresh --option builders '' github:cheirekov/nix2office#install -- --
 
 Първото стартиране изтегля помощника и зависимостите му. `builders ''` изключва неявни remote builders; AWS ресурси не се стартират.
 
+При изчерпана анонимна квота на GitHub може да подадете токен само за
+проверките на ревизии и издания чрез `NIX2OFFICE_GITHUB_TOKEN`.
+Ако вече сте влезли през GitHub CLI, поставете
+`NIX2OFFICE_GITHUB_TOKEN="$(gh auth token)"` преди командата `nix run`.
+Токенът се ползва в GitHub API заявките и остава извън deployment-а.
+
 ## 4. Потвърдете самоличността на rescue машината
 
 Магьосникът показва SSH отпечатък `SHA256:...`. На физическата rescue конзола изпълнете показаната команда:

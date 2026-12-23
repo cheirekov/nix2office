@@ -1,11 +1,10 @@
 """Discover pinned Linux artifacts for the selected upstream applications."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
-import json
 import re
-from urllib.request import Request, urlopen
 
 from .config import ConfigError, RELEASE_VERSION, UPSTREAM_PACKAGES
+from .revisions import github_json
 from .software import nix_json
 
 
@@ -48,10 +47,7 @@ def version_key(version):
 
 
 def _latest_release(repository):
-    request = Request(f"https://api.github.com/repos/{repository}/releases/latest",
-                      headers={"Accept": "application/vnd.github+json", "User-Agent": "nix2office-maintain"})
-    with urlopen(request, timeout=4) as response:
-        return json.load(response)
+    return github_json(repository, "/releases/latest")
 
 
 def _check(name, package, current):

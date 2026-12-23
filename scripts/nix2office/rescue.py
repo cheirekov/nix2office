@@ -54,7 +54,7 @@ def install(args):
         source = pinned_source(args.project, args.source)
         with q.operation("Проверка за по-нова системна ревизия"):
             revision_options = checked_update(source)
-        q.details = ""
+        q.details = revision_options.message if not revision_options.newer else ""
         if revision_options.newer:
             q.section = "Система"
             q.details = revision_options.message
