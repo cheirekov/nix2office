@@ -15,6 +15,7 @@ from nix2office import maintenance as m
 from nix2office.config import ConfigError,validate_machine
 from nix2office.deployment import _flake
 from nix2office import upstream
+from nix2office.system_updates import SystemPin
 
 SYSTEM='/nix/store/'+'a'*32+'-nixos-system-office1-test'
 OLD='/nix/store/'+'b'*32+'-nixos-system-office1-old'
@@ -244,7 +245,7 @@ class EditTests(unittest.TestCase):
         self.output = io.StringIO()
 
     def edit(self, sections, answers, *, packages=True, select=None, revision=None, rustdesk=None,
-             app_fields=("catalog", None), checked=None, apply=False, helper=HELPER, previous=()):
+             app_fields=("catalog", None), checked=None, apply=False, helper=HELPER, previous=(), system=None):
         args = ["maintain", "--edit", "--deployment", str(self.deployment)]
         if revision:
             args += ["--revision", revision]
@@ -281,6 +282,7 @@ class EditTests(unittest.TestCase):
             patch.object(m, "checked_update", return_value=m.UpdateCheck("example update", checked, previous=previous)),
             patch("nix2office.editors.choose_section", side_effect=app_fields),
             patch.object(m, "revision_report", return_value="example versions"),
+            patch.object(m, "check_system_update", return_value=(None, system, "nixos-26.11")),
             patch.object(m.Revision, "label", "2026-12-20 (bbbbbbbbbbbb)"),
             patch.object(m, "supports_packages", side_effect=lambda pin: pin != PIN or packages) as self.capability,
             patch.object(m, "choose_software", side_effect=program_selection) as self.software,
@@ -348,14 +350,27 @@ class EditTests(unittest.TestCase):
         self.assertIn(f"Nix2office pin: {PIN} → {HELPER}", self.reports[0])
         self.capability.assert_not_called()
 
-    def test_previous_revision_is_dated_and_requires_explicit_selection(self):
+    def test_nixpkgs_update_keeps_project_revision_and_writes_only_after_review(self):
+        system = SystemPin("github:NixOS/nixpkgs/" + "d" * 40, 1798000000)
+        original = self.flake.read_bytes()
+        self.assertEqual(self.edit(["update", "review", None], ["system", False], system=system), 130)
+        self.assertEqual(self.flake.read_bytes(), original)
+        self.build.assert_not_called()
+        self.assertEqual(self.edit(["update", "review"], ["system", True], system=system), 0)
+        self.assertIn(f'inputs.nix2office.url = "{PIN}";', self.flake.read_text())
+        self.assertIn(f'inputs.nixpkgs.url = "{system.ref}";', self.flake.read_text())
+        self.assertIn('inputs.nix2office.inputs.nixpkgs.follows = "nixpkgs";', self.flake.read_text())
+        self.assertEqual(self.machine.read_text(), MACHINE)
+        self.apply.assert_not_called()
+
+    def test_previous_project_revision_requires_explicit_selection(self):
         from nix2office.revisions import RevisionOption
 
         older = RevisionOption(EXPLICIT, "2026-12-10 (cccccccccccc)")
         self.assertEqual(self.edit(["update", "review"], [EXPLICIT, True], previous=(older,)), 0)
         options = self.prompts[0][1]
-        self.assertEqual(options["default"], PIN)
-        self.assertIn(("По-стара проверена · 2026-12-10 (cccccccccccc)", {"value": EXPLICIT}),
+        self.assertEqual(options["default"], "keep")
+        self.assertIn(("По-стар Nix2office · cccccccccccc", {"value": EXPLICIT}),
                       options["choices"])
         self.assertIn(f"Nix2office pin: {PIN} → {EXPLICIT}", self.reports[0])
         self.apply.assert_not_called()
@@ -395,7 +410,7 @@ class EditTests(unittest.TestCase):
         with patch.object(upstream, "upstream_packages", return_value=upstream.UPSTREAM_PACKAGES), \
                 patch.object(upstream, "_latest_release", return_value=release):
             self.assertEqual(self.edit(["update", None], [PIN], helper=""), 130)
-        self.assertEqual([choice[1]["value"] for choice in self.prompts[-1][1]["choices"]], [PIN, "custom"])
+        self.assertEqual([choice[1]["value"] for choice in self.prompts[-1][1]["choices"]], ["keep", "custom"])
         self.assertNotIn("upstream_pins", self.machine.read_text())
         self.build.assert_not_called()
 
@@ -406,8 +421,8 @@ class EditTests(unittest.TestCase):
         pick.assert_called_once()
         label, options = self.prompts[0]
         self.assertEqual(label, "Ревизия за следващия build:")
-        self.assertEqual([choice[1]["value"] for choice in options["choices"]], [PIN, "custom"])
-        self.assertEqual(options["default"], PIN)
+        self.assertEqual([choice[1]["value"] for choice in options["choices"]], ["keep", "custom"])
+        self.assertEqual(options["default"], "keep")
         self.assertIn(f"Nix2office pin: {PIN} → {EXPLICIT}", self.reports[0])
         self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(EXPLICIT))
         self.assertEqual(self.machine.read_text(), MACHINE)

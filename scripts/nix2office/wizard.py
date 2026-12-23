@@ -13,6 +13,7 @@ from .ssh_keys import choose_public_key
 from .hardware import describe_inventory, eligible_disks, machine_hardware, probe
 from .software import SoftwareCatalog, choose_software, supports_packages
 from .tui import Section, TerminalMenus, choose_section
+from .upstream import check_updates, selected_packages
 
 
 class Cancelled(Exception):
@@ -297,7 +298,7 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
             "connections": lambda: edit_connections(m, terminal),
             "support": lambda: choose_support(m, terminal, ask),
         }, ask, source=source, generate_passwords=args.generate_passwords,
-            revision_options=getattr(args, "revision_options", None))
+            revision_options=getattr(args, "revision_options", None), nixpkgs=getattr(args, "nixpkgs", None))
 
     m["role"] = choose_role()
     choose_profile()
@@ -330,7 +331,7 @@ def installation_report(machine, dest, source=None):
 
 
 def install_sections(machine, dest, menus, inventory, disks, choose_role, editors, ask, *,
-                     source=None, generate_passwords=False, revision_options=None):
+                     source=None, generate_passwords=False, revision_options=None, nixpkgs=None):
     """Keep accepted sections in the draft and prepare only from a reviewed plan."""
     snapshot_key = "_install_sections"
     roles = {"office": "Office", "hybrid": "Hybrid", "thin": "Thin/Kiosk"}
@@ -340,7 +341,7 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
     access_selected = False
     connections_selected = False
     generated = False
-    revision = Revision(source) if source else None
+    revision = Revision(source, nixpkgs) if source else None
     revision_options = revision_options or UpdateCheck("")
     launcher_source = revision_options.current.source if revision_options.current else source
     saved = menus.answers.get(snapshot_key)
@@ -376,7 +377,7 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
                 machine.update(restored)
                 if source == launcher_source and (override := saved.get("revision")):
                     try:
-                        revision = Revision(public_revision(override))
+                        revision = Revision(public_revision(override), nixpkgs)
                     except (ConfigError, AttributeError):
                         pass
     generated = generated or generate_passwords
@@ -399,6 +400,7 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
     page = "review"
     message = ""
     catalog_support = {}
+    checked_packages = {}
     checkpoint()
     while True:
         role = machine["role"]
@@ -458,8 +460,24 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
                 continue
             menus.q.details = installation_report(plan, dest)
             if revision:
+                names = selected_packages(plan)
+                package_key = (revision.source, tuple(names))
+                if names and package_key not in checked_packages:
+                    try:
+                        with menus.q.operation("Проверка за обновявания извън nixpkgs"):
+                            updates, lines = check_updates(revision.source, plan, names)
+                    except ConfigError:
+                        updates, lines = {}, ["Проверката за пакети извън nixpkgs е недостъпна."]
+                    checked_packages[package_key] = updates, lines
+                updates, lines = checked_packages.get(package_key, ({}, []))
+                if lines:
+                    menus.q.details = "\n".join(lines)
+                if updates:
+                    if menus.q.confirm("Включи предлаганите версии на пакетите в инсталацията?", default=True).ask() is True:
+                        plan["apps"]["upstream_pins"].update(updates)
+                menus.q.details = installation_report(plan, dest) + ("\n" + "\n".join(lines) if lines else "")
                 try:
-                    catalog = SoftwareCatalog(revision.source)
+                    catalog = SoftwareCatalog(revision.source, nixpkgs)
                     if role != "thin" and plan["apps"]["packages"]:
                         if revision.source not in catalog_support:
                             catalog_support[revision.source] = supports_packages(revision.source)
@@ -500,17 +518,17 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
                     menus.q.notice(revision_report(revision, machine))
                     menus.q.confirm("Върни се към секциите", default=True).ask()
                 elif action == "reset":
-                    revision = Revision(source)
+                    revision = Revision(source, nixpkgs)
                 elif action in options:
-                    revision = Revision(action)
+                    revision = Revision(action, nixpkgs)
                     message = f"Избрана ревизия · {options[action].label}"
                 elif action == "custom":
                     if new_source := pick_explicit_revision(menus.q):
-                        candidate = Revision(new_source)
+                        candidate = Revision(new_source, nixpkgs)
                         message = f"Избрана ревизия · {candidate.label} · {candidate.base}"
                         revision = candidate
             elif page == "programs":
-                catalog = SoftwareCatalog(revision.source) if revision else None
+                catalog = SoftwareCatalog(revision.source, nixpkgs) if revision else None
                 edit_applications(machine, menus.q, lambda: choose_software(machine, menus.q, catalog))
             elif page == "advanced":
                 action = choose_section("Разширени", "Настройки по избор.", [

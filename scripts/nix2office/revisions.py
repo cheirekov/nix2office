@@ -146,8 +146,9 @@ def pick_explicit_revision(q):
 
 
 class Revision:
-    def __init__(self, source):
+    def __init__(self, source, nixpkgs=None):
         self.source = source
+        self.nixpkgs_override = nixpkgs
 
     @cached_property
     def metadata(self):
@@ -167,12 +168,26 @@ class Revision:
     @cached_property
     def base(self):
         lock = self.metadata["locks"]
-        ref = locked_nixpkgs(lock)
+        ref = self.nixpkgs
         node = lock["nodes"][lock["root"]]["inputs"]["nixpkgs"]
         record = lock["nodes"][node]
         branch = record.get("original", {}).get("ref")
         # Tarball sources have no channel ref. The precise URL is still useful.
-        return f"{branch} · {ref.rsplit('/', 1)[-1][:12]}" if branch and ref.startswith("github:") else ref
+        if not (branch and ref.startswith("github:")):
+            return ref
+        date = datetime.fromtimestamp(self.nixpkgs_timestamp, timezone.utc).date().isoformat()
+        return f"{branch} · {_dated_sha(ref.rsplit('/', 1)[-1], date)}"
+
+    @cached_property
+    def nixpkgs(self):
+        return self.nixpkgs_override or locked_nixpkgs(self.metadata["locks"])
+
+    @cached_property
+    def nixpkgs_timestamp(self):
+        if self.nixpkgs_override:
+            return nix_json(["flake", "metadata", "--json", self.nixpkgs_override])["lastModified"]
+        lock = self.metadata["locks"]
+        return lock["nodes"][lock["nodes"][lock["root"]]["inputs"]["nixpkgs"]]["locked"]["lastModified"]
 
     def versions(self, machine):
         if machine["role"] == "thin":
@@ -188,7 +203,7 @@ class Revision:
         return nix_json(["eval", "--impure", "--json", "--expr", f'''
           let
             project = builtins.getFlake {json.dumps(self.source)};
-            pkgs = import project.inputs.nixpkgs {{
+            pkgs = import {f'(builtins.getFlake {json.dumps(self.nixpkgs_override)})' if self.nixpkgs_override else 'project.inputs.nixpkgs'} {{
               system = "x86_64-linux";
               config.allowUnfree = true;
             }};
@@ -205,14 +220,14 @@ class Revision:
 
 
 def revision_report(candidate, machine, *, previous=None, before=None):
-    lines = [f"Избрана ревизия на Nix2office · {candidate.label}", candidate.source]
+    lines = [f"Ревизия на Nix2office · {candidate.source}"]
     if previous is not None and previous.source != candidate.source:
-        lines.append(f"Предишна ревизия · {previous.label}")
+        lines.append(f"Предишна ревизия на Nix2office · {previous.source}")
     try:
         lines.append(f"Системна база: {candidate.base}")
     except (ConfigError, KeyError, TypeError):
         lines.append("Системна база: метаданните са недостъпни.")
-    if previous is not None and previous.source != candidate.source:
+    if previous is not None and (previous.source, previous.nixpkgs_override) != (candidate.source, candidate.nixpkgs_override):
         try:
             lines.append(f"Предишна системна база: {previous.base}")
         except (ConfigError, KeyError, TypeError):

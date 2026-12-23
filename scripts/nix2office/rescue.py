@@ -12,7 +12,8 @@ from .draft import directory, load, save
 from .config import ConfigError, load_machine
 from .deployment import PreparationError, check_destination, pinned_source, prepare
 from .hardware import probe
-from .revisions import checked_update
+from .revisions import Revision, checked_update
+from .system_updates import check_system_update
 from .tui import INSTALL_PROGRESS_PREFIX, TerminalMenus
 from .wizard import Cancelled, wizard
 
@@ -49,6 +50,7 @@ def install(args):
     if args.resume and args.prepared:
         raise ConfigError("Choose --prepared (fresh install) or --resume (already mounted disk), not both.")
     source = None
+    nixpkgs = None
     revision_options = None
     if not (args.resume or args.prepared):
         source = pinned_source(args.project, args.source)
@@ -65,6 +67,21 @@ def install(args):
                                   choices=choices, default=source))
             q.details = ""
             q.section = ""
+        with q.operation("Проверка на системния nixpkgs"):
+            try:
+                current, latest, message = check_system_update(Revision(source))
+            except (ConfigError, OSError, KeyError, TypeError, ValueError):
+                current = latest = None
+                message = "Проверката на NixOS канала е недостъпна."
+        q.details = message
+        if latest:
+            nixpkgs = ask(q.select("Избери nixpkgs за инсталацията", choices=[
+                q.Choice(f"По-нова ревизия · {latest.label}", value=latest.ref),
+                q.Choice(f"Запази текущата · {current.label}", value="current"),
+            ], default=latest.ref))
+            if nixpkgs == "current":
+                nixpkgs = None
+            q.details = ""
     last = directory(Path(args.output).expanduser().absolute().parent) / 'last-rescue.json'
     def valid_host(value):
         try:
@@ -138,8 +155,9 @@ def install(args):
                 local_args.target, local_args.ssh_config, local_args.ssh_socket = "rescue", config, socket
                 local_args.draft_scope = host
                 local_args.revision_options = revision_options
+                local_args.nixpkgs = nixpkgs
                 machine, dest, generated, source = wizard(local_args, source, sectioned=True, inventory=inventory)
-                dest = prepare(machine, dest, source, generated, menus=q)
+                dest = prepare(machine, dest, source, generated, menus=q, nixpkgs=nixpkgs)
                 (dest / "hardware.json").write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n")
                 (dest / "hardware.json").chmod(0o600)
                 run(["git", "-C", str(dest), "add", "--", "hardware.json"])

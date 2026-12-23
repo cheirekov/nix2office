@@ -1,10 +1,11 @@
 """Discover pinned Linux artifacts for the selected upstream applications."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
 import re
+from urllib.request import urlopen
 
 from .config import ConfigError, RELEASE_VERSION, UPSTREAM_PACKAGES
-from .revisions import github_json
 from .software import nix_json
 
 
@@ -46,8 +47,36 @@ def version_key(version):
     return tuple(map(int, version.split(".")))
 
 
+class ReleasePage(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.date = ""
+        self.assets = []
+
+    def handle_starttag(self, tag, attributes):
+        attrs = dict(attributes)
+        if tag == "relative-time" and "no-wrap" in attrs.get("class", "").split():
+            self.date = self.date or attrs.get("datetime", "")[:10]
+        if tag == "clipboard-copy":
+            asset = re.fullmatch(r"Copy to clipboard digest for (.+)", attrs.get("aria-label", ""))
+            digest = re.fullmatch(r"clipboard-button-(sha256:[0-9a-f]{64})", attrs.get("id", ""))
+            if asset and digest:
+                self.assets.append({"name": asset[1], "digest": digest[1]})
+
+
 def _latest_release(repository):
-    return github_json(repository, "/releases/latest")
+    base = f"https://github.com/{repository}/releases"
+    page = ReleasePage()
+    with urlopen(f"{base}/latest", timeout=6) as response:
+        match = re.fullmatch(re.escape(base) + r"/tag/(v" + RELEASE_VERSION + ")", response.url)
+        if not match:
+            raise ValueError("Unexpected upstream release URL")
+        page.feed(response.read(2**20).decode("utf-8"))
+    assets = ReleasePage()
+    with urlopen(f"{base}/expanded_assets/{match[1]}", timeout=6) as response:
+        assets.feed(response.read(2**20).decode("utf-8"))
+    return {"tag_name": match[1], "draft": False, "prerelease": False,
+            "published_at": page.date, "assets": assets.assets}
 
 
 def _check(name, package, current):
@@ -57,15 +86,17 @@ def _check(name, package, current):
         if release["draft"] or release["prerelease"] or not re.fullmatch("v" + RELEASE_VERSION, tag):
             raise ValueError
         version = tag[1:]
+        date = release.get("published_at", "")[:10]
+        published = f" ({date})" if date else ""
         if version_key(version) <= version_key(current):
-            return name, None, f"{name}: {current} · актуална версия"
+            return name, None, f"{name}: {current}{published if version == current else ''} · актуална версия"
         asset_name = package["asset"].replace("{version}", version)
         asset, = [asset for asset in release["assets"] if asset["name"] == asset_name]
         digest = asset.get("digest") or ""
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             raise ValueError
         checksum = base64.b64encode(bytes.fromhex(digest[7:])).decode("ascii")
-        return name, {"version": version, "hash": f"sha256-{checksum}"}, f"{name}: {current} → {version}"
+        return name, {"version": version, "hash": f"sha256-{checksum}"}, f"{name}: {current} → {version}{published}"
     except (OSError, KeyError, TypeError, ValueError):
         return name, None, f"{name}: {current} · проверката за съвместимо издание е недостъпна"
 

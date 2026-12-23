@@ -69,10 +69,12 @@ class RecoveryTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             dest = Path(directory) / ".deployment"
+            nixpkgs = "github:NixOS/nixpkgs/" + "d" * 40
             args = SimpleNamespace(output=dest, target="rescue", hardware_json=None,
-                                   generate_passwords=False)
+                                   generate_passwords=False, nixpkgs=nixpkgs)
             source = "github:cheirekov/nix2office/" + "a" * 40
             selected = "github:cheirekov/nix2office/" + "b" * 40
+            craft_pin = {"version": "0.30.0", "hash": "sha256-QPcY8CI4gCCRdVnRr+Au1VKAe+ECGDMZQieIXwLGoh8="}
             q = FakeQ()
             q.overrides = {
                 "Да включа SSH за admin само с публичен ключ?": [False],
@@ -83,12 +85,14 @@ class RecoveryTests(unittest.TestCase):
                 "Да запазя конфигурацията и да подготвя build? Изтриването се потвърждава отделно.": [True],
             }
             with patch.dict("sys.modules", questionary=q), contextlib.redirect_stdout(io.StringIO()), \
-                 patch("nix2office.wizard.choose_section", side_effect=["system", "custom", "access", "programs", "review"]), \
+                 patch("nix2office.wizard.choose_section", side_effect=["system", "custom", "access", "programs", "files", "review"]), \
                  patch("nix2office.wizard.Revision.base", "nixos-26.11 · example"), \
                  patch("nix2office.wizard.Revision.label", "2026-12-20 (bbbbbbbbbbbb)"), \
                  patch("nix2office.wizard.supports_packages", return_value=True) as adapter, \
                  patch("nix2office.editors.choose_section", side_effect=["catalog", None]), \
-                 patch("nix2office.wizard.revision_report", return_value="example versions"), \
+                 patch("nix2office.wizard.revision_report", return_value="example versions") as report, \
+                 patch("nix2office.wizard.edit_files", side_effect=lambda machine, _: machine["apps"]["extra"].append("drivecraft")), \
+                 patch("nix2office.wizard.check_updates", return_value=({"drivecraft": craft_pin}, ["DriveCraft update"])), \
                  patch("nix2office.software.SoftwareCatalog.check_packages"), \
                  patch("nix2office.software.choose_section", side_effect=["search", "done"]), \
                  patch("nix2office.software.SoftwareCatalog.search",
@@ -96,9 +100,12 @@ class RecoveryTests(unittest.TestCase):
                 machine, _, _, selected_source = wizard(args, source=source, sectioned=True,
                                        inventory=parse_probe(inventory_text()))
             self.assertEqual(machine["apps"]["packages"], ["mousepad"])
+            self.assertEqual(machine["apps"]["upstream_pins"], {"drivecraft": craft_pin})
+            self.assertEqual(report.call_args.args[0].nixpkgs_override, nixpkgs)
             self.assertEqual(selected_source, selected)
             adapter.assert_called_once_with(selected)
             self.assertEqual(search.call_args.args[0].source, selected)
+            self.assertEqual(search.call_args.args[0].nixpkgs, nixpkgs)
             self.assertIn(source, installation_report(machine, dest, source))
             self.assertFalse(dest.exists())
 

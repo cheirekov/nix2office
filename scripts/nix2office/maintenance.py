@@ -21,12 +21,13 @@ from .deployment import (
 )
 from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
 from .remote_support import choose as choose_remote_support
-from .revisions import Revision, UpdateCheck, checked_update, pick_explicit_revision, revision_report
+from .revisions import Revision, UpdateCheck, checked_update, pick_explicit_revision, revision_report, source_sha
 from .software import SoftwareCatalog, choose_software, package_delta, show_package_changes, supports_packages
 from .ssh_keys import agent_keys, fingerprint
 from .thin_client import edit_connections
 from .tui import Section, TerminalMenus, choose_section, copy_with_progress, dashboard_session, plain_output, transfer_size
 from .upstream import check_updates, require_upstream_pins, selected_packages
+from .system_updates import check_system_update, pin_system, system_pin
 
 
 SOURCE_LINE = re.compile(r'^([ \t]*inputs\.nix2office\.url\s*=\s*)("(?:[^"\\\n]|\\.)*")(\s*;)', re.M)
@@ -233,6 +234,7 @@ def edit(deployment, revision):
         raise ConfigError("Cannot read machine.toml (TOMLDecodeError); check its syntax.") from None
     machine = deepcopy(before)
     original_flake = flake_path.read_text(encoding="utf-8")
+    original_system = selected_system = system_pin(original_flake)
     source_lines = list(SOURCE_LINE.finditer(original_flake))
     if len(source_lines) != 1:
         raise PreparationError("Не може да се разпознае pin-ът inputs.nix2office.url в deployment flake.")
@@ -250,7 +252,7 @@ def edit(deployment, revision):
               if requested_source else checked_update(source, include_previous=True))
     capabilities = {}
     default = "overview"
-    status = update.message
+    status = f"Nix2office · {update.message}"
 
     while True:
         pin_label = "Текуща ревизия на deployment-а"
@@ -259,7 +261,7 @@ def edit(deployment, revision):
                          else "Избрана ревизия")
         offers = []
         if update.source and selected_source != update.source:
-            offers.append(Section("update_only", "Обнови системата и пакетите",
+            offers.append(Section("update_only", "Нова ревизия на Nix2office",
                                   "Избери проверената ревизия и прегледай версиите.\n" + update.message))
             if machine["role"] != "thin":
                 offers.append(Section("update_apps", "Обнови и редактирай програми",
@@ -281,7 +283,7 @@ def edit(deployment, revision):
             *([Section("comma", "Временни приложения",
                        "Comma · включено" if machine["tools"]["comma"] else "Comma · изключено")]
               if machine["role"] != "thin" else []),
-            Section("update", "Обновяване", f"{pin_label} · {update.label(selected_source)}\n{update.message}"),
+            Section("update", "Обновяване", "Провери системния nixpkgs и избраните пакети извън nixpkgs."),
             Section("review", "Преглед и build", "Прегледай промените и потвърди локалния build"),
         ]
         if machine["role"] == "thin":
@@ -296,6 +298,7 @@ def edit(deployment, revision):
         q.details = ""
         draft = deepcopy(machine)
         candidate = selected_source
+        candidate_system = selected_system
         def catalog_editor():
             nonlocal candidate, status
             try:
@@ -313,14 +316,14 @@ def edit(deployment, revision):
                                 candidate = target
                         else:
                             status = "Ревизията на помощника не поддържа apps.packages."
-                catalog = SoftwareCatalog(candidate) if capabilities[candidate] else None
+                catalog = SoftwareCatalog(candidate, candidate_system) if capabilities[candidate] else None
                 choose_software(draft, q, catalog)
             finally:
                 q.details = ""
 
         try:
             if section == "overview":
-                q.details = revision_report(Revision(candidate), draft)
+                q.details = revision_report(Revision(candidate, candidate_system), draft)
                 q.confirm("Към настройките", default=True).ask()
             elif section in ("programs", "update_apps"):
                 if section == "update_apps":
@@ -351,44 +354,71 @@ def edit(deployment, revision):
                     with suppress(PreparationError):
                         target = helper_source()
                 preview = target if target and candidate == source else candidate
+                package_source = candidate
                 package_updates = {}
                 names = selected_packages(draft)
                 lines = []
+                current_system = new_system = None
+                with q.operation("Проверка на системния nixpkgs"):
+                    try:
+                        current_system, new_system, message = check_system_update(Revision(candidate, candidate_system))
+                    except (ConfigError, OSError, KeyError, TypeError, ValueError):
+                        message = "Проверката на NixOS канала е недостъпна."
+                lines.extend(("Системен nixpkgs", message, ""))
                 if names:
                     try:
                         with q.operation("Проверка за обновявания извън nixpkgs"):
-                            package_updates, lines = check_updates(candidate, draft, names)
+                            try:
+                                package_updates, package_lines = check_updates(candidate, draft, names)
+                            except ConfigError:
+                                if preview == candidate:
+                                    raise
+                                package_updates, package_lines = check_updates(preview, draft, names)
+                                package_source = preview
+                                package_lines.insert(0, "Пакетните версии изискват първо обновяване на Nix2office.")
                     except ConfigError:
-                        lines = ["Избери съвместима ревизия на Nix2office, за да провериш тези пакети."]
-                    lines = ["Пакети извън nixpkgs", *lines, ""]
+                        package_lines = ["Избери съвместима ревизия на Nix2office, за да провериш тези пакети."]
+                    lines.extend(("Пакети извън nixpkgs", *package_lines, ""))
                 if target is None:
                     lines.extend(("Ревизията на стартирания помощник е недостъпна за избор.", ""))
                 q.details = "\n".join([
-                    *lines, revision_report(Revision(preview), draft, previous=Revision(source), before=before),
+                    *lines, revision_report(Revision(preview, candidate_system), draft,
+                                            previous=Revision(source, original_system), before=before),
                 ])
                 choices = []
                 if package_updates:
                     choices.append(q.Choice("Добави обновяванията на пакетите към прегледа", value="upstream"))
+                if new_system:
+                    choices.insert(0, q.Choice("Добави обновяването на nixpkgs" +
+                                               (" и пакетите към прегледа" if package_updates else " към прегледа"),
+                                               value="system"))
                 if requested_source:
                     status = f"Избрана ревизия от командата · {Revision(target).label}"
-                    if names:
+                    if names or new_system:
                         choices.append(q.Choice("Запази избраните версии", value=candidate))
                 else:
-                    choices.append(q.Choice(f"Текуща ревизия · {update.label(source)}", value=source))
+                    label = f"Запази избрания nixpkgs · {current_system.label}" if current_system else "Запази текущия избор"
+                    choices.append(q.Choice(label, value="keep"))
+                    if candidate != source:
+                        choices.append(q.Choice(f"Текущ Nix2office · {(source_sha(source) or source.rsplit('/', 1)[-1])[:12]}", value=source))
                     dated_sources = {item.source for item in (*update.newer, *update.previous)}
-                    choices.extend(q.Choice(f"По-нова проверена · {item.label}", value=item.source)
+                    choices.extend(q.Choice(f"По-нов Nix2office · {item.source.rsplit('/', 1)[-1][:12]}", value=item.source)
                                    for item in update.newer)
-                    choices.extend(q.Choice(f"По-стара проверена · {item.label}", value=item.source)
+                    choices.extend(q.Choice(f"По-стар Nix2office · {item.source.rsplit('/', 1)[-1][:12]}", value=item.source)
                                    for item in update.previous)
                     if target and target != source and target not in dated_sources:
-                        choices.append(q.Choice(f"Ревизия на помощника · {Revision(target).label}", value=target))
-                    if candidate not in (source, target) and candidate not in dated_sources:
-                        choices.append(q.Choice(f"Избрана ревизия · {Revision(candidate).label}", value=candidate))
+                        choices.append(q.Choice(f"Nix2office на помощника · {(source_sha(target) or target.rsplit('/', 1)[-1])[:12]}", value=target))
                     choices.append(q.Choice("Въведи точна Git ревизия", value="custom"))
                 if choices:
-                    label = "Обновяване за следващия build" if package_updates else "Ревизия за следващия build:"
-                    selection = ask(q.select(label, choices=choices, default="upstream" if package_updates else candidate))
-                    if selection == "upstream":
+                    label = "Обновяване за следващия build" if new_system or package_updates else "Ревизия за следващия build:"
+                    default_choice = "system" if new_system else "upstream" if package_updates else candidate if requested_source else "keep"
+                    selection = ask(q.select(label, choices=choices, default=default_choice))
+                    if selection in ("system", "upstream"):
+                        if selection == "system":
+                            pin_system(original_flake, new_system.ref)
+                            candidate_system = new_system.ref
+                        if package_updates:
+                            candidate = package_source
                         draft["apps"]["upstream_pins"].update(package_updates)
                         default = "review"
                         status = "Обновяванията са добавени. F10 отваря общия преглед."
@@ -396,7 +426,7 @@ def edit(deployment, revision):
                         q.details = ""
                         if explicit := pick_explicit_revision(q):
                             candidate = explicit
-                    else:
+                    elif selection != "keep":
                         candidate = selection
             elif section == "review":
                 require_upstream_pins(candidate, machine["apps"]["upstream_pins"])
@@ -416,7 +446,7 @@ def edit(deployment, revision):
                     raise ConfigError("Този deployment flake няма RDP интеграция със SOPS. Запази интерактивен вход.")
                 report = StringIO()
                 with redirect_stdout(report):
-                    changes = review(before, machine, source, candidate, SoftwareCatalog(candidate),
+                    changes = review(before, machine, source, candidate, SoftwareCatalog(candidate, candidate_system),
                                      deployment / "flake.lock", new_secret, new_rdp_secret)
                 new_destinations = reused_rdp_destinations(before, machine, rdp_secret_exists)
                 if new_destinations:
@@ -424,7 +454,7 @@ def edit(deployment, revision):
                     for host, port, user in new_destinations:
                         report.write(f"  {user} @ {host}:{port}\n")
                 q.details = report.getvalue() + "\n" + revision_report(
-                    Revision(candidate), machine, previous=Revision(source), before=before,
+                    Revision(candidate, candidate_system), machine, previous=Revision(source, original_system), before=before,
                 )
                 if ask(q.confirm("Потвърди промените и стартирай локалния build?", default=False)):
                     if new_destinations:
@@ -436,6 +466,7 @@ def edit(deployment, revision):
                     break
             machine = validate_machine(draft)
             selected_source = candidate
+            selected_system = candidate_system
         except KeyboardInterrupt:
             status = "Отказано. Избери раздел."
         except (ConfigError, PreparationError) as error:
@@ -456,9 +487,14 @@ def edit(deployment, revision):
         prepare_rustdesk_secret(machine, deployment, menus=q)
     if new_rdp_secret:
         prepare_rdp_secret(machine, deployment, menus=q)
+    updated_flake = original_flake
     if selected_source != source:
         start, end = source_line.span(2)
-        _write(flake_path, original_flake[:start] + json.dumps(selected_source) + original_flake[end:])
+        updated_flake = original_flake[:start] + json.dumps(selected_source) + original_flake[end:]
+    if selected_system and selected_system != original_system:
+        updated_flake = pin_system(updated_flake, selected_system)
+    if updated_flake != original_flake:
+        _write(flake_path, updated_flake)
     if updated_machine != original_machine:
         _write(machine_path, updated_machine)
     return machine
@@ -667,11 +703,13 @@ def main():
         else:
             machine = load_machine(d/'machine.toml')
             source = pinned_source(Path.cwd(), 'github:cheirekov/nix2office/'+a.revision if a.revision else os.environ.get('NIX2OFFICE_SOURCE'))
-            catalog = SoftwareCatalog(source)
+            flake_path = d / "flake.nix"
+            nixpkgs = system_pin(flake_path.read_text(encoding="utf-8")) if flake_path.is_file() else None
+            catalog = SoftwareCatalog(source, nixpkgs)
             packages = machine['apps']['packages']
             if machine['role'] != 'thin':
                 show_package_changes(catalog, d/'flake.lock', packages, packages)
-            prepare(machine, d, source, update=True, catalog=catalog)
+            prepare(machine, d, source, update=True, catalog=catalog, nixpkgs=nixpkgs)
             summary(machine)
         result = d / "result-maintenance"
         with q.operation("Локален build") if q else nullcontext() as screen:
