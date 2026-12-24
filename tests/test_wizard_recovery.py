@@ -94,7 +94,6 @@ class RecoveryTests(unittest.TestCase):
                  patch("nix2office.wizard.edit_files", side_effect=lambda machine, _: machine["apps"]["extra"].append("drivecraft")), \
                  patch("nix2office.wizard.check_updates", return_value=({"drivecraft": craft_pin}, ["DriveCraft update"])), \
                  patch("nix2office.software.SoftwareCatalog.check_packages"), \
-                 patch("nix2office.software.supports_unfree", return_value=True), \
                  patch("nix2office.software.choose_section", side_effect=["search", "done"]), \
                  patch("nix2office.software.SoftwareCatalog.search",
                        autospec=True, return_value=[("mousepad", "Mousepad", "packages")]) as search:

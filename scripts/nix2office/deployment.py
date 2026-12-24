@@ -120,6 +120,21 @@ def collect_passwords(user, generate=False, *, menus=None):
     return {name: prompt_password(name, menus=menus) for name in (user, "admin")}
 
 
+# Set in the private flake, so it also covers pins whose module allows only listed packages.
+UNFREE_MODULE = "{ nixpkgs.config.allowUnfree = true; }"
+UNFREE_SETTING = re.compile(r"^[^#\n]*\bnixpkgs\.config\.allowUnfree\s*=\s*(true|false)\b", re.M)
+OFFICE_MODULE = re.compile(r"^([ \t]*)nix2office\.nixosModules\.office[ \t]*\n", re.M)
+
+
+def allow_unfree(flake_text):
+    """Return the flake with unfree packages allowed, or None if it must be edited by hand."""
+    if setting := UNFREE_SETTING.search(flake_text):
+        return flake_text if setting[1] == "true" else None
+    if len(OFFICE_MODULE.findall(flake_text)) != 1:
+        return None
+    return OFFICE_MODULE.sub(lambda match: f"{match[0]}{match[1]}{UNFREE_MODULE}\n", flake_text)
+
+
 def _flake(source, nixpkgs=None):
     source_nix = json.dumps(source)
     content = '''{
@@ -133,6 +148,7 @@ def _flake(source, nixpkgs=None):
         system = "x86_64-linux";
         modules = [
           nix2office.nixosModules.office
+          UNFREE
           nix2office.nixosModules.disk
           (nix2office.lib.machineModule ./machine.toml)
           ./host.nix
@@ -158,7 +174,7 @@ def _flake(source, nixpkgs=None):
       };
     };
 }
-'''.replace("SOURCE", source_nix)
+'''.replace("SOURCE", source_nix).replace("UNFREE", UNFREE_MODULE)
     if nixpkgs:
         from .system_updates import pin_system
         content = pin_system(content, nixpkgs)

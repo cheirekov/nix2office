@@ -13,7 +13,7 @@ import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from nix2office import maintenance as m
 from nix2office.config import ConfigError,validate_machine
-from nix2office.deployment import _flake
+from nix2office.deployment import UNFREE_MODULE, _flake, allow_unfree
 from nix2office import upstream
 from nix2office.system_updates import SystemPin
 
@@ -497,6 +497,24 @@ class EditTests(unittest.TestCase):
         self.assertIn("unfree_firmware = true  # keep comment", text)
         self.assertTrue(all(tomllib.loads(text)["fonts"].values()))
         self.assertFalse(m.write_standard_extras(self.deployment))
+
+    def test_older_deployment_flake_allows_unfree_once(self):
+        current = "# local flake comment\n" + _flake(PIN)
+        older = current.replace(f"          {UNFREE_MODULE}\n", "")
+        self.assertNotIn("allowUnfree", older)
+        self.flake.write_text(older)
+        self.assertEqual(self.edit(["programs", "review"], [True], select=["mousepad"]), 0)
+        self.assertEqual(self.flake.read_text(), current)
+        self.assertIn("flake.nix: разрешаване на unfree пакетите", self.reports[0])
+        self.assertFalse(m.write_standard_extras(self.deployment))
+        self.flake.write_text(older)
+        self.assertTrue(m.write_standard_extras(self.deployment))
+        self.assertEqual(self.flake.read_text(), current)
+
+    def test_hand_written_unfree_setting_is_left_alone(self):
+        disabled = _flake(PIN).replace("allowUnfree = true", "allowUnfree = false")
+        self.assertIsNone(allow_unfree(disabled))
+        self.assertIsNone(allow_unfree("{ outputs = _: { }; }\n"))
 
     def test_rustdesk_secret_is_reviewed_before_preparation(self):
         def enable(draft, q, ask):

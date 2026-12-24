@@ -114,8 +114,6 @@
         };
       };
       lib.machineModule = file: import ./modules/machine.nix file;
-      # The helper offers unfree packages only for revisions which can build them.
-      lib.allowUnfree = true;
       lib.upstreamPackages = builtins.fromJSON (
         builtins.readFile ./scripts/nix2office/upstream-packages.json
       );

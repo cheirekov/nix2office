@@ -19,7 +19,7 @@ from .config import (
     toml_value, validate_machine,
 )
 from .deployment import (
-    PreparationError, _write, check_destination, pinned_source, prepare,
+    PreparationError, _write, allow_unfree, check_destination, pinned_source, prepare,
     prepare_rdp_secret, prepare_rustdesk_secret, summary,
 )
 from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
@@ -170,15 +170,22 @@ def render_machine(original, changes):
 
 def write_standard_extras(deployment):
     """Turn on the standard extras of a saved deployment. Return whether it changed."""
+    flake_path = deployment / "flake.nix"
+    flake = flake_path.read_text(encoding="utf-8") if flake_path.is_file() else ""
+    allowed = allow_unfree(flake)
+    flake_changed = allowed not in (None, flake)
+    if flake_changed:
+        _write(flake_path, allowed)
     path = deployment / "machine.toml"
     original = path.read_text(encoding="utf-8")
     changes = missing_standard_extras(tomllib.loads(original))
     if changes:
         _write(path, render_machine(original, changes))
-    return bool(changes)
+    return bool(changes) or flake_changed
 
 
-def review(before, after, source, selected_source, catalog, lock_path, new_rustdesk_secret, new_rdp_secret=False):
+def review(before, after, source, selected_source, catalog, lock_path, new_rustdesk_secret, new_rdp_secret=False, *,
+           adds_unfree=False):
     changes = {}
     if after["role"] != "thin":
         print("Приложения за добавяне, премахване и обновяване")
@@ -204,11 +211,13 @@ def review(before, after, source, selected_source, catalog, lock_path, new_rustd
         print(f'  boot_splash: {toml_value(before["boot_splash"])} → {toml_value(after["boot_splash"])}')
     if selected_source != source:
         print(f"  Nix2office pin: {source} → {selected_source}")
+    if adds_unfree:
+        print("  flake.nix: разрешаване на unfree пакетите (nixpkgs.config.allowUnfree = true)")
     if new_rustdesk_secret:
         print("  rustdesk.yaml: създаване на криптирана RustDesk парола")
     if new_rdp_secret:
         print("  rdp.yaml: създаване на криптирана RDP парола")
-    if not changes and selected_source == source:
+    if not changes and selected_source == source and not adds_unfree:
         print("  Няма промени в конфигурацията.")
     return changes
 
@@ -250,6 +259,9 @@ def edit(deployment, revision):
     original_flake = flake_path.read_text(encoding="utf-8")
     extras_enabled = enable_standard_extras(machine)
     original_system = selected_system = system_pin(original_flake)
+    allowed_flake = allow_unfree(original_flake)
+    unfree = allowed_flake is not None
+    adds_unfree = unfree and allowed_flake != original_flake
     source_lines = list(SOURCE_LINE.finditer(original_flake))
     if len(source_lines) != 1:
         raise PreparationError("Не може да се разпознае pin-ът inputs.nix2office.url в deployment flake.")
@@ -270,6 +282,8 @@ def edit(deployment, revision):
     status = "За nixpkgs и Craft отвори „Обновяване“."
     if extras_enabled:
         status = "Шрифтовете и unfree firmware вече са стандартни и ще бъдат включени. F10 · преглед."
+    elif adds_unfree:
+        status = "Unfree пакетите ще бъдат разрешени в този deployment. F10 · преглед."
 
     while True:
         pin_label = "Текуща ревизия на deployment-а"
@@ -333,7 +347,7 @@ def edit(deployment, revision):
                                 candidate = target
                         else:
                             status = "Ревизията на помощника не поддържа apps.packages."
-                catalog = SoftwareCatalog(candidate, candidate_system) if capabilities[candidate] else None
+                catalog = SoftwareCatalog(candidate, candidate_system, unfree=unfree) if capabilities[candidate] else None
                 choose_software(draft, q, catalog)
             finally:
                 q.details = ""
@@ -463,8 +477,9 @@ def edit(deployment, revision):
                     raise ConfigError("Този deployment flake няма RDP интеграция със SOPS. Запази интерактивен вход.")
                 report = StringIO()
                 with redirect_stdout(report):
-                    changes = review(before, machine, source, candidate, SoftwareCatalog(candidate, candidate_system),
-                                     deployment / "flake.lock", new_secret, new_rdp_secret)
+                    changes = review(before, machine, source, candidate, SoftwareCatalog(candidate, candidate_system, unfree=unfree),
+                                     deployment / "flake.lock", new_secret, new_rdp_secret,
+                                     adds_unfree=adds_unfree)
                 new_destinations = reused_rdp_destinations(before, machine, rdp_secret_exists)
                 if new_destinations:
                     report.write("\nНови получатели на съществуващата RDP парола:\n")
@@ -510,6 +525,8 @@ def edit(deployment, revision):
         updated_flake = original_flake[:start] + json.dumps(selected_source) + original_flake[end:]
     if selected_system and selected_system != original_system:
         updated_flake = pin_system(updated_flake, selected_system)
+    if adds_unfree:
+        updated_flake = allow_unfree(updated_flake)
     if updated_flake != original_flake:
         _write(flake_path, updated_flake)
     if updated_machine != original_machine:

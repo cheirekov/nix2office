@@ -76,11 +76,6 @@ def evaluate(ref, expression, *, unfree=False):
     '''])
 
 
-def supports_unfree(source):
-    return nix_json(["eval", "--impure", "--json", "--expr",
-                     f"(builtins.getFlake {json.dumps(source)}).lib.allowUnfree or false"])
-
-
 def supports_packages(source):
     # Older machine adapters may ignore the field or reject it entirely.
     return nix_json(["eval", "--impure", "--json", "--expr", f'''
@@ -95,17 +90,15 @@ def supports_packages(source):
 
 
 class SoftwareCatalog:
-    def __init__(self, source, nixpkgs=None):
+    def __init__(self, source, nixpkgs=None, *, unfree=True):
         self.source = source
         self.nixpkgs_override = nixpkgs
+        # False only for a deployment flake in which unfree packages cannot be allowed.
+        self.unfree = unfree
 
     @cached_property
     def nixpkgs(self):
         return self.nixpkgs_override or locked_nixpkgs(nix_json(["flake", "metadata", "--json", self.source]).get("locks", {}))
-
-    @cached_property
-    def unfree(self):
-        return supports_unfree(self.source)
 
     def search(self, query):
         words = query.casefold().split()
@@ -298,14 +291,14 @@ def choose_software(machine, q, catalog, *, restore_draft=False):
                 if not results:
                     status = "Няма съвпадения. Пробвай с по-кратко име на пакет."
                     if hidden_unfree:
-                        status += " Unfree пакети изискват по-нова ревизия на Nix2office."
+                        status += " Unfree пакетите са скрити: добави nixpkgs.config.allowUnfree = true във flake.nix."
                     continue
                 available = [(attr, label, group) for attr, label, group in results if group != "managed"]
                 managed = [label for _, label, group in results if group == "managed"]
                 if not available:
                     status = managed[0]
                     continue
-                notes = managed + (["Unfree пакетите са скрити: тази ревизия на Nix2office не може да ги изгради."]
+                notes = managed + (["Unfree пакетите са скрити: добави nixpkgs.config.allowUnfree = true във flake.nix."]
                                    if hidden_unfree else [])
                 if notes:
                     ui.details = "\n".join(notes)

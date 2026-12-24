@@ -105,17 +105,15 @@ class SoftwareTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "вече включени"):
             validate_machine({"disk": DISK, "apps": {"packages": ["corefonts"]}})
 
-    def test_unfree_results_follow_the_selected_revision(self):
+    def test_unfree_results_are_searched_unless_the_deployment_cannot_build_them(self):
         rows = [{"attr": "test-editor", "name": "test-editor", "version": "1",
                  "description": "Editor", "unfree": True}]
-        for supported in (True, False):
-            with self.subTest(supported=supported), \
-                    patch("nix2office.software.supports_unfree", return_value=supported), \
+        for options, expected in (({}, True), ({"unfree": False}, False)):
+            with self.subTest(expected=expected), \
                     patch("nix2office.software.evaluate", return_value=rows) as evaluate:
-                catalog = SoftwareCatalog("example")
-                catalog.nixpkgs = NEW_REF
+                catalog = SoftwareCatalog("example", NEW_REF, **options)
                 self.assertIn("unfree · Editor", catalog.search("test-editor")[0][1])
-                self.assertIs(evaluate.call_args.kwargs["unfree"], supported)
+                self.assertIs(evaluate.call_args.kwargs["unfree"], expected)
 
     def test_cyberus_pin_is_addressable_by_its_locked_archive_hash(self):
         lock = deployment_lock("a" * 40)

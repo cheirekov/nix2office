@@ -234,7 +234,7 @@ def install(args):
             # A saved deployment may predate the standard extras; the file is valid here.
             extras_note = ""
             if (args.resume or args.prepared) and write_standard_extras(dest):
-                extras_note = "В machine.toml са включени стандартните шрифтове и unfree firmware."
+                extras_note = "В deployment-а са включени стандартните шрифтове, unfree firmware и unfree пакетите."
             # Git flakes include tracked deployment files, never the ignored age keys.
             command = [sys.executable, str(Path(__file__).resolve().parents[1] / "install-built.py"),
                        "--target", f"nixos@{host}", "--socket", str(socket), "--disk", disk,
