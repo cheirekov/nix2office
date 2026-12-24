@@ -94,8 +94,8 @@ review. This is detection of the rescue environment, not proof that every option
 feature will work after installation. Unknown/proprietary drivers and hybrid PRIME
 need model-specific review. The assistant does not guess a supported NVIDIA branch.
 
-Redistributable firmware stays enabled. Additional unfree firmware is offered as
-an explicit opt-in and is not a substitute for a missing kernel driver. Detected
+Redistributable firmware stays enabled. Additional unfree firmware is enabled by
+default and is not a substitute for a missing kernel driver. Detected
 Bluetooth recommends BlueZ and Blueman. PipeWire already supplies audio; select
 HDMI/analog output in the sound GUI. WirePlumber remembers that personal choice.
 

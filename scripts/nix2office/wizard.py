@@ -5,7 +5,7 @@ from io import StringIO
 import json
 from pathlib import Path
 
-from .config import ConfigError, DEFAULTS, validate_machine, validate_public_key
+from .config import ConfigError, DEFAULTS, enable_standard_extras, validate_machine, validate_public_key
 from .deployment import PreparationError, check_destination, summary
 from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
 from .revisions import Revision, UpdateCheck, pick_explicit_revision, public_revision, revision_report
@@ -145,7 +145,6 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
             print("Bluetooth: не е открит адаптер; BlueZ/Blueman остават изключени. Може да се включат по-късно в machine.toml.")
         else:
             m["devices"]["bluetooth"] = ask(q.confirm("Открит Bluetooth: включване на BlueZ + Blueman?" if inventory else "Bluetooth + Blueman (няма хардуерна проверка)?", default=bool(inventory)))
-        m["devices"]["unfree_firmware"] = ask(q.confirm("Допълнителен unfree firmware? Redistributable firmware вече е включен.", default=False))
         governors = [("auto", "Автоматично — запази избора на ядрото")]
         recommended = recommended_governor
         if recommended != "auto":
@@ -215,10 +214,6 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
 
     def temporary_apps():
         m["tools"]["comma"] = ask(q.confirm("Comma — временни програми с готов малък индекс (отделен фиксиран nixpkgs)?", default=m["tools"]["comma"]))
-
-    def fonts():
-        m["fonts"]["office_fallbacks"] = ask(q.confirm("Carlito/Caladea — съвместими заместители за Calibri/Cambria?", default=m["fonts"]["office_fallbacks"]))
-        m["fonts"]["microsoft_core"] = ask(q.confirm("Microsoft Core Fonts — Times New Roman, Arial и др. (unfree, със собствен лиценз)?", default=m["fonts"]["microsoft_core"]))
 
     def connections():
         if m["role"] != "office":
@@ -309,7 +304,6 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
     if m["role"] != "thin":
         extras()
         temporary_apps()
-        fonts()
     connections()
     desktop()
     network()
@@ -375,6 +369,8 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
                 connections_selected = has_connections
                 generated = saved.get("generated") is True
                 machine.update(restored)
+                # An older draft may hold choices which no longer have a menu item.
+                enable_standard_extras(machine)
                 if source == launcher_source and (override := saved.get("revision")):
                     try:
                         revision = Revision(public_revision(override), nixpkgs)

@@ -42,7 +42,7 @@ def edit_fields(q, title, table, fields, subtitle="Промени само ну�
 
 
 def edit_applications(machine, q, catalog_editor):
-    apps, fonts = machine["apps"], machine["fonts"]
+    apps = machine["apps"]
     original_packages = apps["extra"] + apps["packages"]
     focus = None
     while True:
@@ -53,8 +53,6 @@ def edit_applications(machine, q, catalog_editor):
             "browser": ("Браузър", BROWSERS, apps["browser"]),
             "office": ("Офис пакет", OFFICE, office),
             "pdf_editor": ("PDF инструменти", PDF, apps["pdf_editor"]),
-            "office_fallbacks": ("Carlito и Caladea", YES_NO, fonts["office_fallbacks"]),
-            "microsoft_core": ("Microsoft Core Fonts (unfree, собствен лиценз)", YES_NO, fonts["microsoft_core"]),
         }
         rows = [Section(key, label, values[value]) for key, (label, values, value) in fields.items()]
         selected = apps["extra"] + apps["packages"]
@@ -62,9 +60,7 @@ def edit_applications(machine, q, catalog_editor):
         changes = [f"+ {name}" for name in added] + [f"− {name}" for name in removed]
         rows.append(Section("catalog", "Каталог",
                             "\n".join(changes) or ", ".join(selected) or "Търсене и избор на пакети"))
-        subtitle = "Запазен избор за преглед · " + ", ".join(changes) if changes else (
-            "Основни приложения, съвместимост с документи и каталог."
-        )
+        subtitle = "Запазен избор за преглед · " + ", ".join(changes) if changes else "Основни приложения и каталог."
         focus = choose_section("Приложения", subtitle,
                                rows, default=focus)
         if focus is None:
@@ -80,7 +76,7 @@ def edit_applications(machine, q, catalog_editor):
             apps["artcraft"] = "artcraft" in value.split("+")
             apps["office"] = "none" if value == "artcraft" else value.split("+")[0]
         else:
-            (fonts if focus in fonts else apps)[focus] = value
+            apps[focus] = value
 
 
 def edit_sync(machine, q):
@@ -124,7 +120,6 @@ def edit_hardware(machine, q):
         governors[current] = current
     fields = {
         "bluetooth": ("Bluetooth и Blueman", YES_NO),
-        "unfree_firmware": ("Допълнителен unfree firmware", YES_NO),
         "cpu_governor": ("CPU governor", governors),
     }
     values = {**machine["devices"], "cpu_governor": current}

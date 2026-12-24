@@ -194,7 +194,7 @@ in
       directIpAccess = (m.remote_support or { }).direct_ip_access or false;
     };
     tools.comma.enable = (m.tools or { }).comma or false;
-    fonts.microsoftCore = (m.fonts or { }).microsoft_core or false;
+    fonts.microsoftCore = (m.fonts or { }).microsoft_core or true;
     fonts.officeFallbacks = (m.fonts or { }).office_fallbacks or true;
     diskDevice = m.disk;
     bootMode = m.boot_mode;
@@ -273,7 +273,7 @@ in
   };
   nix2office.devices = {
     bluetooth = (m.devices or { }).bluetooth or false;
-    unfreeFirmware = (m.devices or { }).unfree_firmware or false;
+    unfreeFirmware = (m.devices or { }).unfree_firmware or true;
   };
   boot.initrd.kernelModules = hardware.initrd_modules or [ ];
 }

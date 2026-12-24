@@ -100,7 +100,8 @@ def prompt_password(label, minimum=8, maximum=None, *, menus=None):
         menus.section = "Пароли"
         menus.details = ""
     while True:
-        first = ask(f"Парола за {label} (не се показва): ")
+        visibility = "не се показва" if menus is None else "показват се звездички"
+        first = ask(f"Парола за {label} ({visibility}): ")
         if len(first) < minimum or (maximum is not None and len(first) > maximum) or any(ord(c) < 32 or ord(c) == 127 for c in first):
             limits = f"{minimum}–{maximum}" if maximum is not None else f"поне {minimum}"
             notice(f"Използвай {limits} знака, без контролни символи. Опитай отново.")

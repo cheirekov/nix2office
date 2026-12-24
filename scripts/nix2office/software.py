@@ -19,6 +19,7 @@ PACKAGE_INFO = """
       name = pkgs.lib.getName pkg;
       version = pkg.version or "";
       description = pkg.meta.description or "";
+      unfree = pkg.meta.unfree or false;
     } else null;
     evaluated = builtins.tryEval (builtins.deepSeq result result);
   in if evaluated.success then evaluated.value else null
@@ -58,9 +59,26 @@ def locked_nixpkgs(lock, *, deployment=False):
     raise ConfigError("Каталогът изисква поддържан, заключен системен nixpkgs input.")
 
 
-def evaluate(ref, expression):
-    return nix_json(["eval", "--json", f"{ref}#legacyPackages.x86_64-linux",
-                     "--apply", f"pkgs: let info = {PACKAGE_INFO}; in {expression}"])
+def evaluate(ref, expression, *, unfree=False):
+    if not unfree:
+        return nix_json(["eval", "--json", f"{ref}#legacyPackages.x86_64-linux",
+                         "--apply", f"pkgs: let info = {PACKAGE_INFO}; in {expression}"])
+    # Flake legacyPackages refuse unfree packages; import with the module's setting.
+    return nix_json(["eval", "--impure", "--json", "--expr", f'''
+      let
+        pkgs = import (builtins.getFlake {json.dumps(ref)}).outPath {{
+          system = "x86_64-linux";
+          config.allowUnfree = true;
+          overlays = [ ];
+        }};
+        info = {PACKAGE_INFO};
+      in {expression}
+    '''])
+
+
+def supports_unfree(source):
+    return nix_json(["eval", "--impure", "--json", "--expr",
+                     f"(builtins.getFlake {json.dumps(source)}).lib.allowUnfree or false"])
 
 
 def supports_packages(source):
@@ -84,6 +102,10 @@ class SoftwareCatalog:
     @cached_property
     def nixpkgs(self):
         return self.nixpkgs_override or locked_nixpkgs(nix_json(["flake", "metadata", "--json", self.source]).get("locks", {}))
+
+    @cached_property
+    def unfree(self):
+        return supports_unfree(self.source)
 
     def search(self, query):
         words = query.casefold().split()
@@ -113,12 +135,13 @@ class SoftwareCatalog:
               ++ matches
             ));
           in pkgs.lib.take 20 (builtins.filter (row: row != null) (map info wanted))
-        """)
+        """, unfree=self.unfree)
         for row in rows:
             attr = row["attr"]
             if attr not in CATALOG and re.fullmatch(PACKAGE_ATTR, attr):
                 route = managed_app_route(attr, row["name"])
-                description = f'{attr} {row["version"]} · {" ".join(row["description"].split())}'
+                license_note = "unfree · " if row.get("unfree") else ""
+                description = f'{attr} {row["version"]} · {license_note}{" ".join(row["description"].split())}'
                 found.append((attr, description + (f" · Настройка: {route}" if route else ""),
                               "managed" if route else "packages"))
         if not any(row[0] == query for row in found) and re.fullmatch(PACKAGE_ATTR, query):
@@ -130,7 +153,7 @@ class SoftwareCatalog:
         if not attrs:
             return {}
         values = " ".join(json.dumps(attr) for attr in attrs)
-        rows = evaluate(ref or self.nixpkgs, f"map info [ {values} ]")
+        rows = evaluate(ref or self.nixpkgs, f"map info [ {values} ]", unfree=self.unfree)
         versions = {}
         for attr, row in zip(attrs, rows, strict=True):
             route = managed_app_route(attr, row["name"] if row else "")
@@ -268,19 +291,24 @@ def choose_software(machine, q, catalog, *, restore_draft=False):
                 query = value.strip()
                 try:
                     results = catalog.search(query)
+                    hidden_unfree = not catalog.unfree
                 except ConfigError as error:
                     status = str(error)
                     continue
                 if not results:
                     status = "Няма съвпадения. Пробвай с по-кратко име на пакет."
+                    if hidden_unfree:
+                        status += " Unfree пакети изискват по-нова ревизия на Nix2office."
                     continue
                 available = [(attr, label, group) for attr, label, group in results if group != "managed"]
                 managed = [label for _, label, group in results if group == "managed"]
                 if not available:
                     status = managed[0]
                     continue
-                if managed:
-                    ui.details = "\n".join(managed)
+                notes = managed + (["Unfree пакетите са скрити: тази ревизия на Nix2office не може да ги изгради."]
+                                   if hidden_unfree else [])
+                if notes:
+                    ui.details = "\n".join(notes)
                 chosen = ui.checkbox("Отбележи пакетите, които да останат в избора", choices=choices_for(available)).ask()
                 if chosen is not None:
                     for attr, _, group in available:

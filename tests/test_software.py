@@ -49,6 +49,7 @@ class SoftwareTests(unittest.TestCase):
     def test_search_redirects_alias_of_managed_package(self):
         catalog = SoftwareCatalog("example")
         catalog.nixpkgs = NEW_REF
+        catalog.unfree = True
         rows = [{"attr": "test-firefox-alias", "name": "firefox", "version": "1", "description": "Browser"}]
         with patch("nix2office.software.evaluate", return_value=rows):
             self.assertEqual(catalog.search("test-firefox-alias")[0][2], "managed")
@@ -57,6 +58,7 @@ class SoftwareTests(unittest.TestCase):
 
     def test_shared_menu_adds_and_removes_search_result(self):
         catalog = SoftwareCatalog("example")
+        catalog.unfree = True
         machine = copy.deepcopy(DEFAULTS)
         machine["role"] = "hybrid"
         machine["apps"]["extra"] = ["vlc"]
@@ -83,6 +85,7 @@ class SoftwareTests(unittest.TestCase):
 
     def test_wine_is_visible_and_can_be_kept_when_leaving_catalog(self):
         catalog = SoftwareCatalog("example")
+        catalog.unfree = True
         machine = copy.deepcopy(DEFAULTS)
         q = FakeQ()
         q.details = ""
@@ -98,6 +101,18 @@ class SoftwareTests(unittest.TestCase):
         self.assertIn("+ wine", navigate.call_args.args[2][0].detail)
         self.assertEqual(machine["apps"]["packages"], ["wine"])
 
+    def test_unfree_results_follow_the_selected_revision(self):
+        rows = [{"attr": "test-editor", "name": "test-editor", "version": "1",
+                 "description": "Editor", "unfree": True}]
+        for supported in (True, False):
+            with self.subTest(supported=supported), \
+                    patch("nix2office.software.supports_unfree", return_value=supported), \
+                    patch("nix2office.software.evaluate", return_value=rows) as evaluate:
+                catalog = SoftwareCatalog("example")
+                catalog.nixpkgs = NEW_REF
+                self.assertIn("unfree · Editor", catalog.search("test-editor")[0][1])
+                self.assertIs(evaluate.call_args.kwargs["unfree"], supported)
+
     def test_cyberus_pin_is_addressable_by_its_locked_archive_hash(self):
         lock = deployment_lock("a" * 40)
         url = f"https://channels.cyberus-linux.com/permanent/ctrlos-{'a' * 40}.tar.xz"
@@ -110,6 +125,7 @@ class SoftwareTests(unittest.TestCase):
     def test_update_compares_system_pins_and_names_unavailable_package(self):
         catalog = SoftwareCatalog("example")
         catalog.nixpkgs = NEW_REF
+        catalog.unfree = True
         self.assertEqual(locked_nixpkgs(deployment_lock("a" * 40), deployment=True), OLD_REF)
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "flake.lock"

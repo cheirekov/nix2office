@@ -16,7 +16,7 @@
 се проверява отделно след инсталация. Bridge/host функции могат правилно да
 са без собствен драйвер.
 
-При достъпен kernel log отчита `Direct firmware load ... error -2`. Това е частичен индикатор: липсващ опционален firmware може да има fallback; kernel log може да е недостъпен. Допълнителен unfree firmware не е универсално решение и не включва автоматично NVIDIA proprietary driver.
+При достъпен kernel log отчита `Direct firmware load ... error -2`. Това е частичен индикатор: липсващ опционален firmware може да има fallback; kernel log може да е недостъпен. Допълнителният unfree firmware е включен по подразбиране, но не е универсално решение и не включва NVIDIA proprietary driver.
 
 ## Автоматични решения
 

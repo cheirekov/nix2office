@@ -238,6 +238,7 @@ let
     assert c.hardware.bluetooth.enable == variant.services;
     assert c.services.blueman.enable == variant.services;
     assert c.hardware.enableAllFirmware == variant.services;
+    assert c.nixpkgs.config.allowUnfree;
     assert
       (builtins.elem "intel-vaapi-driver" (map lib.getName c.hardware.graphics.extraPackages))
       == ((variant.gpuDriver or "unknown") == "i915");

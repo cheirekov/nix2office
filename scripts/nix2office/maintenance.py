@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
 import tomllib
 
-from .config import ConfigError, load_machine, toml_value, validate_machine
+from .config import ConfigError, enable_standard_extras, load_machine, toml_value, validate_machine
 from .deployment import (
     PreparationError, _write, check_destination, pinned_source, prepare,
     prepare_rdp_secret, prepare_rustdesk_secret, summary,
@@ -234,6 +234,7 @@ def edit(deployment, revision):
         raise ConfigError("Cannot read machine.toml (TOMLDecodeError); check its syntax.") from None
     machine = deepcopy(before)
     original_flake = flake_path.read_text(encoding="utf-8")
+    extras_enabled = enable_standard_extras(machine)
     original_system = selected_system = system_pin(original_flake)
     source_lines = list(SOURCE_LINE.finditer(original_flake))
     if len(source_lines) != 1:
@@ -253,6 +254,8 @@ def edit(deployment, revision):
     capabilities = {}
     default = "overview"
     status = "За nixpkgs и Craft отвори „Обновяване“."
+    if extras_enabled:
+        status = "Шрифтовете и unfree firmware вече са стандартни и ще бъдат включени. F10 · преглед."
 
     while True:
         pin_label = "Текуща ревизия на deployment-а"

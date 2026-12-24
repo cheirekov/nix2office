@@ -453,9 +453,9 @@ class EditTests(unittest.TestCase):
         self.assertIn(PIN, self.flake.read_text())
 
     def test_revision_and_fonts_diff(self):
-        self.assertEqual(self.edit(["programs", "review"], [True, True], revision="c" * 40,
-                                   app_fields=("microsoft_core", None)), 0)
         settings = tomllib.loads(MACHINE)
+        self.machine.write_text(MACHINE + "\n[fonts]\nmicrosoft_core = false\n", encoding="utf-8")
+        self.assertEqual(self.edit(["review"], [True], revision="c" * 40), 0)
         settings["fonts"] = {"microsoft_core": True}
         self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)
         self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(EXPLICIT))
@@ -466,7 +466,7 @@ class EditTests(unittest.TestCase):
 
     def test_cancelled_field_does_not_change_other_settings(self):
         self.assertEqual(self.edit(["programs", "comma", "review"], [None, True, True],
-                                   app_fields=("office_fallbacks", None)), 0)
+                                   app_fields=("browser", None)), 0)
         settings = tomllib.loads(MACHINE)
         settings["tools"] = {"comma": True}
         self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)

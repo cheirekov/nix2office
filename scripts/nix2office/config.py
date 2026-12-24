@@ -33,8 +33,8 @@ DEFAULTS = {
     "remote_support": {"mode": "off", "id_server": "", "relay_server": "", "public_key": "", "ip_whitelist": [], "direct_ip_access": False},
     "thin_client": {"credentials": "interactive", "allow_other_account": False, "allow_personal_connections": False, "redirect": ["smartcard", "clipboard", "audio", "drives", "usb"], "kep_provider": "", "usb_storage": False, "fullscreen": False, "unicode_keyboard": False, "gfx": "auto", "profiles": [], "portals": [], "aws_workspaces": False, "native_clients": [], "startup": "auto", "startup_profile": ""},
     "tools": {"comma": False},
-    "fonts": {"microsoft_core": False, "office_fallbacks": True},
-    "devices": {"bluetooth": False, "unfree_firmware": False},
+    "fonts": {"microsoft_core": True, "office_fallbacks": True},
+    "devices": {"bluetooth": False, "unfree_firmware": True},
     "user": {"name": "office", "full_name": "Офис", "email": ""},
     "apps": {"browser": "firefox-esr", "office": "libreoffice", "pdf_editor": "pdfarranger", "nextcloud": True, "artcraft": False, "extra": [], "packages": [], "upstream_pins": {}},
     "keyboard": {"bulgarian": "phonetic"},
@@ -46,6 +46,8 @@ DEFAULTS = {
                  "memory_mib": 0, "threads": 0, "boot_mode": "unknown", "initrd_modules": [], "pci_ids": [], "usb_ids": [], "bluetooth_detected": False},
 }
 AWS_WORKSPACES_PROFILE = "aws-workspaces"
+# Enabled without a menu item; machine.toml can still hold them for a plain rebuild.
+STANDARD_EXTRAS = (("fonts", "office_fallbacks"), ("fonts", "microsoft_core"), ("devices", "unfree_firmware"))
 BROWSERS = ("firefox-esr", "chromium", "brave", "google-chrome")
 KEP_PROVIDERS = {
     "unspecified": "Ще избера по-късно",
@@ -66,6 +68,15 @@ RESERVED_USERS = {
     "list", "irc", "gnats", "messagebus", "polkituser", "sshd", "ntp", "chrony",
     "dbus", "avahi", "cups", "rpc",
 }
+
+
+def enable_standard_extras(machine):
+    """Switch on the standard extras. Return whether anything was off."""
+    changed = False
+    for section, key in STANDARD_EXTRAS:
+        changed = changed or not machine[section][key]
+        machine[section][key] = True
+    return changed
 
 
 def text(value, field, limit=512):
