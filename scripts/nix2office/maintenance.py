@@ -245,7 +245,13 @@ def edit(deployment, revision):
         return result
 
     def helper_source():
-        return pinned_source(Path.cwd(), os.environ.get("NIX2OFFICE_SOURCE"))
+        source = pinned_source(Path.cwd(), os.environ.get("NIX2OFFICE_SOURCE"))
+        # A local checkout reports its commit even before it is pushed.
+        try:
+            Revision(source).metadata
+        except ConfigError:
+            raise PreparationError("Ревизията на стартирания помощник не може да се изтегли.") from None
+        return source
 
     machine_path = deployment / "machine.toml"
     flake_path = deployment / "flake.nix"

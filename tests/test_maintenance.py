@@ -7,7 +7,7 @@ import sys
 import tempfile
 import tomllib
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
@@ -255,7 +255,8 @@ class EditTests(unittest.TestCase):
         self.output = io.StringIO()
 
     def edit(self, sections, answers, *, packages=True, select=None, revision=None, rustdesk=None,
-             app_fields=("catalog", None), checked=None, apply=False, helper=HELPER, previous=(), system=None):
+             app_fields=("catalog", None), checked=None, apply=False, helper=HELPER, previous=(), system=None,
+             published=True):
         args = ["maintain", "--edit", "--deployment", str(self.deployment)]
         if revision:
             args += ["--revision", revision]
@@ -294,6 +295,8 @@ class EditTests(unittest.TestCase):
             patch.object(m, "revision_report", return_value="example versions"),
             patch.object(m, "check_system_update", return_value=(None, system, "nixos-26.11")),
             patch.object(m.Revision, "label", "2026-12-20 (bbbbbbbbbbbb)"),
+            patch.object(m.Revision, "metadata", new_callable=PropertyMock, return_value={},
+                         side_effect=None if published else ConfigError("unavailable")),
             patch.object(m, "supports_packages", side_effect=lambda pin: pin != PIN or packages) as self.capability,
             patch.object(m, "choose_software", side_effect=program_selection) as self.software,
             patch.object(m, "choose_remote_support", side_effect=rustdesk),
@@ -515,6 +518,15 @@ class EditTests(unittest.TestCase):
         disabled = _flake(PIN).replace("allowUnfree = true", "allowUnfree = false")
         self.assertIsNone(allow_unfree(disabled))
         self.assertIsNone(allow_unfree("{ outputs = _: { }; }\n"))
+
+    def test_unpublished_helper_revision_is_not_offered(self):
+        for published in (True, False):
+            with self.subTest(published=published):
+                self.prompts.clear()
+                self.assertEqual(self.edit(["update", "review"], ["keep", True], published=published), 0)
+                label, options = next(item for item in self.prompts if item[0] == "Ревизия за следващия build:")
+                offered = [value["value"] for _, value in options["choices"]]
+                self.assertEqual(HELPER in offered, published)
 
     def test_rustdesk_secret_is_reviewed_before_preparation(self):
         def enable(draft, q, ask):
