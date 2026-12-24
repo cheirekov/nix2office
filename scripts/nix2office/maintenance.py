@@ -20,16 +20,15 @@ from .config import (
 )
 from .deployment import (
     PreparationError, _write, allow_unfree, check_destination, pinned_source, prepare,
-    prepare_rdp_secret, prepare_rustdesk_secret, summary,
+    prepare_easytier_secret, prepare_rdp_secret, prepare_rustdesk_secret, summary,
 )
-from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
-from .remote_support import choose as choose_remote_support
+from .editors import edit_applications, edit_desktop, edit_files, edit_hardware, files_summary
 from .revisions import Revision, UpdateCheck, checked_update, pick_explicit_revision, revision_report, source_sha
 from .software import SoftwareCatalog, choose_software, package_delta, show_package_changes, supports_packages
 from .ssh_keys import agent_keys, fingerprint
 from .thin_client import edit_connections
 from .tui import Section, TerminalMenus, choose_section, copy_with_progress, dashboard_session, plain_output, transfer_size
-from .upstream import check_updates, require_upstream_pins, selected_packages
+from .upstream import check_updates, require_upstream_pins, required_upstream, selected_packages
 from .system_updates import check_system_update, pin_system, system_pin
 
 
@@ -43,7 +42,8 @@ EDITABLE = {
     "devices": ("bluetooth", "unfree_firmware"),
     "performance": ("cpu_governor",),
     "sharing": ("mode", "workgroup", "folder", "network", "read_only"),
-    "vpn": ("wireguard", "tailscale", "zerotier", "zerotier_networks"),
+    "vpn": ("wireguard", "tailscale", "zerotier", "zerotier_networks",
+            "easytier", "easytier_gui", "easytier_network", "easytier_peers", "easytier_ipv4"),
     "thin_client": ("profiles", "portals", "credentials", "redirect", "kep_provider", "usb_storage",
                     "allow_other_account", "allow_personal_connections", "fullscreen",
                     "unicode_keyboard", "gfx", "startup", "startup_profile",
@@ -141,6 +141,10 @@ def render_machine(original, changes):
         if section == "apps" and fields.get("packages") == []:
             # An absent empty setting also works with pre-catalog adapters.
             del table["packages"]
+        if section == "vpn":
+            for key, value in fields.items():
+                if key.startswith("easytier") and not value:
+                    del table[key]
         pattern = rf"^\[{section}\][ \t]*(?:\#[^\n]*)?\n(.*?)(?=^\[|\Z)"
         match = re.search(pattern, updated, flags=re.M | re.S)
         if match is None:
@@ -185,7 +189,7 @@ def write_standard_extras(deployment):
 
 
 def review(before, after, source, selected_source, catalog, lock_path, new_rustdesk_secret, new_rdp_secret=False, *,
-           adds_unfree=False):
+           adds_unfree=False, new_easytier_secret=False):
     changes = {}
     if after["role"] != "thin":
         print("Приложения за добавяне, премахване и обновяване")
@@ -217,6 +221,8 @@ def review(before, after, source, selected_source, catalog, lock_path, new_rustd
         print("  rustdesk.yaml: създаване на криптирана RustDesk парола")
     if new_rdp_secret:
         print("  rdp.yaml: създаване на криптирана RDP парола")
+    if new_easytier_secret:
+        print("  easytier.yaml: създаване на криптирана тайна на EasyTier мрежата")
     if not changes and selected_source == source and not adds_unfree:
         print("  Няма промени в конфигурацията.")
     return changes
@@ -310,12 +316,10 @@ def edit(deployment, revision):
             Section("desktop", "Работна среда", f'US + BG · {machine["keyboard"]["bulgarian"]}'),
             Section("programs", "Приложения", f'{machine["apps"]["browser"]} · {machine["apps"]["office"]}'
                     + (f'\nДопълнителни · {", ".join(selected_apps)}' if selected_apps else "")),
-            Section("files", "Файлове и мрежа" if machine["role"] != "thin" else "Мрежа",
-                    "Синхронизация, споделяне и VPN" if machine["role"] != "thin" else "VPN"),
+            Section("files", "Мрежа и свързаност", files_summary(machine)),
             *([Section("connections", "Отдалечени връзки",
                        f'RDP профили · {len(machine["thin_client"]["profiles"])}')]
               if machine["role"] != "office" else []),
-            Section("rustdesk", "Отдалечена поддръжка", f'RustDesk · {machine["remote_support"]["mode"]}'),
             Section("hardware", "Хардуер и оптимизации", "Записани хардуерни данни, firmware и CPU режим."),
             *([Section("comma", "Временни приложения",
                        "Comma · включено" if machine["tools"]["comma"] else "Comma · изключено")]
@@ -381,8 +385,6 @@ def edit(deployment, revision):
                 edit_hardware(draft, q)
             elif section == "connections":
                 edit_connections(draft, q)
-            elif section == "rustdesk":
-                choose_remote_support(draft, q, ask)
             elif section == "comma":
                 draft["tools"]["comma"] = ask(q.confirm("Comma с готов малък индекс?", default=draft["tools"]["comma"]))
             elif section == "update":
@@ -466,7 +468,7 @@ def edit(deployment, revision):
                     elif selection != "keep":
                         candidate = selection
             elif section == "review":
-                require_upstream_pins(candidate, machine["apps"]["upstream_pins"])
+                require_upstream_pins(candidate, required_upstream(machine))
                 if machine["role"] != "thin" and machine["apps"]["packages"]:
                     if candidate not in capabilities:
                         capabilities[candidate] = supports_packages(candidate)
@@ -478,6 +480,7 @@ def edit(deployment, revision):
                 uses_rdp_secret = machine["role"] != "office" and machine["thin_client"]["credentials"] == "sops"
                 rdp_secret_exists = (deployment / "rdp.yaml").is_file()
                 new_rdp_secret = uses_rdp_secret and not rdp_secret_exists
+                new_easytier_secret = machine["vpn"]["easytier"] and not (deployment / "easytier.yaml").exists()
                 if (uses_rdp_secret and (new_rdp_secret or before["thin_client"]["credentials"] != "sops")
                         and 'sops.secrets.rdp-password' not in original_flake):
                     raise ConfigError("Този deployment flake няма RDP интеграция със SOPS. Запази интерактивен вход.")
@@ -485,7 +488,7 @@ def edit(deployment, revision):
                 with redirect_stdout(report):
                     changes = review(before, machine, source, candidate, SoftwareCatalog(candidate, candidate_system, unfree=unfree),
                                      deployment / "flake.lock", new_secret, new_rdp_secret,
-                                     adds_unfree=adds_unfree)
+                                     adds_unfree=adds_unfree, new_easytier_secret=new_easytier_secret)
                 new_destinations = reused_rdp_destinations(before, machine, rdp_secret_exists)
                 if new_destinations:
                     report.write("\nНови получатели на съществуващата RDP парола:\n")
@@ -525,6 +528,8 @@ def edit(deployment, revision):
         prepare_rustdesk_secret(machine, deployment, menus=q)
     if new_rdp_secret:
         prepare_rdp_secret(machine, deployment, menus=q)
+    if new_easytier_secret:
+        prepare_easytier_secret(machine, deployment, menus=q)
     updated_flake = original_flake
     if selected_source != source:
         start, end = source_line.span(2)

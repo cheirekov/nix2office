@@ -37,3 +37,24 @@ def choose(machine, q, ask):
         r['ip_whitelist'] = [v.strip() for v in whitelist.replace(',', ' ').replace(';', ' ').split() if v.strip()]
         r['direct_ip_access'] = ask(q.confirm('RustDesk — директен IP достъп (TCP 21118) за първоначално ID?', default=r['direct_ip_access']))
     return machine
+
+
+class _Back(Exception):
+    pass
+
+
+def edit(machine, q):
+    """Edit from a menu: Esc drops only the unfinished remote support answers."""
+    draft = copy.deepcopy(machine)
+
+    def ask(prompt):
+        result = prompt.ask()
+        if result is None:
+            raise _Back
+        return result
+
+    try:
+        choose(draft, q, ask)
+    except _Back:
+        return
+    machine['remote_support'] = draft['remote_support']

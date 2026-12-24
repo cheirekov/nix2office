@@ -213,6 +213,16 @@ def prepare_rustdesk_secret(machine, dest, *, menus=None):
     run('git', '-C', str(dest), 'add', 'rustdesk.yaml')
 
 
+def prepare_easytier_secret(machine, dest, *, menus=None):
+    if not machine['vpn']['easytier'] or (dest/'easytier.yaml').exists():
+        return
+    password = prompt_password('EasyTier — тайна на мрежата (network secret)', minimum=1, menus=menus)
+    recipients = [run('age-keygen', '-y', str(dest/'keys'/f'{name}.age')).stdout.strip() for name in ('host', 'operator')]
+    encrypted = run('sops', '--encrypt', '--age', ','.join(recipients), '--input-type', 'json', '--output-type', 'yaml', '/dev/stdin', input=json.dumps({'secret': password})).stdout
+    _write(dest/'easytier.yaml', encrypted)
+    run('git', '-C', str(dest), 'add', 'easytier.yaml')
+
+
 def prepare_rdp_secret(machine, dest, *, menus=None):
     if machine['role'] == 'office' or machine['thin_client']['credentials'] != 'sops' or (dest/'rdp.yaml').exists():
         return
@@ -231,9 +241,8 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
         from .system_updates import system_pin
         nixpkgs = system_pin(flake_path.read_text(encoding="utf-8"))
     flake_content = _flake(source, nixpkgs)
-    if m["apps"]["upstream_pins"]:
-        from .upstream import require_upstream_pins
-        require_upstream_pins(source, m["apps"]["upstream_pins"])
+    from .upstream import require_upstream_pins, required_upstream
+    require_upstream_pins(source, required_upstream(m))
     if m["role"] != "thin" and m["apps"]["packages"]:
         from .software import SoftwareCatalog
         (catalog or SoftwareCatalog(source, nixpkgs)).check_packages(m["apps"]["packages"])
@@ -246,6 +255,7 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
             raise PreparationError("Changing the login name needs a separate migration or a new deployment; keys/passwords were not changed.")
         prepare_rustdesk_secret(m, dest, menus=menus)
         prepare_rdp_secret(m, dest, menus=menus)
+        prepare_easytier_secret(m, dest, menus=menus)
         _write(dest / "machine.toml", dump_machine(m))
         _write(flake_path, flake_content)
         return dest
@@ -288,6 +298,8 @@ sudo smbpasswd -a {m["user"]["name"]}
 Tailscale sign-in is through Trayscale. ZeroTier networks may need approval in
 their controller; removing an ID from TOML does not leave that network.
 WireGuard secrets belong in runtime NetworkManager profiles, not machine.toml.
+The EasyTier network secret is SOPS-encrypted in easytier.yaml. To replace it,
+remove that file and run maintain again.
 
 The helper prepares configuration only. It does not build, format, install,
 enrol VPNs or configure Nextcloud accounts.
@@ -295,6 +307,7 @@ enrol VPNs or configure Nextcloud accounts.
         run("git", "-C", str(dest), "init", "-b", "main")
         prepare_rustdesk_secret(m, dest, menus=menus)
         prepare_rdp_secret(m, dest, menus=menus)
+        prepare_easytier_secret(m, dest, menus=menus)
         run("git", "-C", str(dest), "add", ".gitignore", ".sops.yaml", ".nix2office.json", "README.md", "machine.toml", "host.nix", "flake.nix", "secrets.yaml")
     except BaseException:
         # Only this newly created, mode-0700 directory is ever removed on failure.
@@ -361,7 +374,10 @@ def summary(m):
     print(f'Клавиатура: US + BG {m["keyboard"]["bulgarian"]}')
     if m["role"] != "thin":
         print(f'Workgroup: {m["sharing"]["workgroup"]} ({m["sharing"]["mode"]})')
-    print('VPN: ' + (', '.join(k for k in ("wireguard", "tailscale", "zerotier") if m["vpn"][k]) or '(няма)'))
+    print('VPN: ' + (', '.join(k for k in ("wireguard", "tailscale", "zerotier", "easytier", "easytier_gui") if m["vpn"][k]) or '(няма)'))
+    if m["vpn"]["easytier"]:
+        print(f'EasyTier мрежа: {m["vpn"]["easytier_network"]}; IPv4: {m["vpn"]["easytier_ipv4"] or "DHCP"}; '
+              'peers: ' + (", ".join(m["vpn"]["easytier_peers"]) or "няма"))
     print(f'Bluetooth: {m["devices"]["bluetooth"]}; unfree firmware: {m["devices"]["unfree_firmware"]}')
     access = "всички IPv4 (0.0.0.0/0)" if m['admin']['network'] == "0.0.0.0/0" else m['admin']['network']
     print('Admin SSH: ' + ('включен, само с ключ, от ' + access if m['admin']['ssh_public_key'] else 'ИЗКЛЮЧЕН'))

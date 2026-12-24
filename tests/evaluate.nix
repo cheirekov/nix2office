@@ -181,6 +181,10 @@ let
                 vpn.tailscale = lib.mkForce variant.services;
                 vpn.zerotier = lib.mkForce variant.services;
                 vpn.zerotierNetworks = lib.mkForce (lib.optional variant.services "0123456789abcdef");
+                vpn.easytier = lib.mkForce variant.services;
+                vpn.easytierGui = lib.mkForce variant.services;
+                vpn.easytierNetwork = lib.mkForce (lib.optionalString variant.services "office");
+                vpn.easytierSecretFile = lib.mkForce "/run/secrets/easytier";
               };
             })
           ];
@@ -305,6 +309,12 @@ let
       == variant.services;
     assert c.services.tailscale.enable == variant.services;
     assert c.services.zerotierone.enable == variant.services;
+    assert (builtins.hasAttr "easytier" c.systemd.services) == variant.services;
+    assert builtins.elem 11010 c.networking.firewall.allowedUDPPorts == variant.services;
+    assert !(variant.services && !thin) || c.security.polkit.enablePkexecWrapper;
+    assert
+      builtins.elem "easytier-gui" (map lib.getName c.environment.systemPackages)
+      == (variant.services && !thin);
     assert
       !office || (builtins.hasAttr "autostart/nextcloud.desktop" home.xdg.configFile) == variant.services;
     assert c.boot.loader.systemd-boot.enable == (variant.boot == "uefi");

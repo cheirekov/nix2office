@@ -9,6 +9,36 @@ let
   smbEnabled = cfg.role != "thin";
   server = smbEnabled && cfg.sharing.mode == "both";
   sharePath = "/home/${cfg.user.name}/${cfg.sharing.folder}";
+  easytierGui = cfg.vpn.easytierGui && cfg.role != "thin";
+  easytierPackage = import ../packages/easytier.nix {
+    inherit pkgs;
+    pins = cfg.apps.upstreamPins;
+  };
+  easytierArguments = [
+    "--network-name"
+    cfg.vpn.easytierNetwork
+    "--dev-name"
+    "easytier0"
+    "--listeners"
+    "tcp://0.0.0.0:11010"
+    "udp://0.0.0.0:11010"
+    # The GUI and easytier-cli manage the service through this local portal.
+    "--rpc-portal"
+    "127.0.0.1:15888"
+  ]
+  ++ (
+    if cfg.vpn.easytierIpv4 == "" then
+      [ "--dhcp" ]
+    else
+      [
+        "--ipv4"
+        cfg.vpn.easytierIpv4
+      ]
+  )
+  ++ lib.concatMap (peer: [
+    "--peers"
+    peer
+  ]) cfg.vpn.easytierPeers;
 in
 {
   options.nix2office.sharing = {
@@ -46,7 +76,24 @@ in
       # WireGuard is native to NetworkManager. Overlay VPNs run their own daemons.
       environment.systemPackages =
         lib.optional cfg.vpn.wireguard pkgs.wireguard-tools
-        ++ lib.optional cfg.vpn.tailscale pkgs.trayscale;
+        ++ lib.optional cfg.vpn.tailscale pkgs.trayscale
+        ++ lib.optional cfg.vpn.easytier easytierPackage
+        ++ lib.optional easytierGui (
+          import ../packages/easytier-gui.nix {
+            inherit pkgs;
+            pins = cfg.apps.upstreamPins;
+          }
+        );
+      # The GUI starts its window through pkexec. XFCE enables the wrapper by default;
+      # this keeps the dependency explicit.
+      security.polkit = lib.mkIf easytierGui {
+        enable = true;
+        enablePkexecWrapper = true;
+      };
+      networking.firewall = lib.mkIf (cfg.vpn.easytier || easytierGui) {
+        allowedTCPPorts = [ 11010 ];
+        allowedUDPPorts = [ 11010 ];
+      };
       services.tailscale = lib.mkIf cfg.vpn.tailscale {
         enable = true;
         useRoutingFeatures = "client";
@@ -60,7 +107,8 @@ in
       # Do not let NetworkManager compete with the overlay VPN daemons.
       networking.networkmanager.unmanaged =
         lib.optional cfg.vpn.tailscale "interface-name:tailscale0"
-        ++ lib.optional cfg.vpn.zerotier "interface-name:zt*";
+        ++ lib.optional cfg.vpn.zerotier "interface-name:zt*"
+        ++ lib.optional cfg.vpn.easytier "interface-name:easytier0";
       assertions = [
         {
           assertion =
@@ -80,8 +128,66 @@ in
           assertion = cfg.vpn.zerotier || cfg.vpn.zerotierNetworks == [ ];
           message = "ZeroTier network IDs require nix2office.vpn.zerotier = true.";
         }
+        {
+          assertion =
+            !cfg.vpn.easytier || (cfg.vpn.easytierNetwork != "" && cfg.vpn.easytierSecretFile != null);
+          message = "EasyTier needs nix2office.vpn.easytierNetwork and a network secret.";
+        }
       ];
     }
+    (lib.mkIf (cfg.vpn.easytier && cfg.vpn.easytierSopsFile != null) {
+      sops.secrets.easytier-network-secret = {
+        sopsFile = cfg.vpn.easytierSopsFile;
+        key = "secret";
+        restartUnits = [ "easytier.service" ];
+      };
+      nix2office.vpn.easytierSecretFile = lib.mkDefault config.sops.secrets.easytier-network-secret.path;
+    })
+    (lib.mkIf (cfg.vpn.easytier && cfg.vpn.easytierSecretFile != null) {
+      # The management portal has no authentication and prints the network
+      # secret, so only root may connect to it.
+      networking.nftables.enable = true;
+      networking.nftables.tables.easytier-portal = {
+        family = "inet";
+        content = ''
+          chain output {
+            type filter hook output priority filter; policy accept;
+            ip daddr 127.0.0.0/8 tcp dport 15888 meta skuid != 0 reject with tcp reset
+          }
+        '';
+      };
+      systemd.services.easytier = {
+        description = "EasyTier mesh VPN";
+        wantedBy = [ "multi-user.target" ];
+        after = [
+          "network.target"
+          "sops-install-secrets.service"
+        ];
+        path = [ pkgs.iproute2 ];
+        serviceConfig = {
+          LoadCredential = "secret:${cfg.vpn.easytierSecretFile}";
+          Restart = "on-failure";
+          RestartSec = 10;
+          StateDirectory = "easytier";
+          WorkingDirectory = "/var/lib/easytier";
+          CapabilityBoundingSet = [
+            "CAP_NET_ADMIN"
+            "CAP_NET_RAW"
+            "CAP_NET_BIND_SERVICE"
+          ];
+          NoNewPrivileges = true;
+          PrivateTmp = true;
+          ProtectHome = true;
+          ProtectSystem = "strict";
+        };
+        # The secret reaches the daemon through its environment, never the command line.
+        script = ''
+          ET_NETWORK_SECRET="$(< "$CREDENTIALS_DIRECTORY/secret")"
+          export ET_NETWORK_SECRET
+          exec ${easytierPackage}/bin/easytier-core ${lib.escapeShellArgs easytierArguments}
+        '';
+      };
+    })
     (lib.mkIf (smbEnabled && !server) {
       environment.etc."samba/smb.conf".text = ''
         [global]

@@ -95,6 +95,11 @@ let
       "tailscale"
       "zerotier"
       "zerotier_networks"
+      "easytier"
+      "easytier_gui"
+      "easytier_network"
+      "easytier_peers"
+      "easytier_ipv4"
     ];
     admin = [
       "network"
@@ -229,6 +234,13 @@ in
       tailscale = vpn.tailscale or false;
       zerotier = vpn.zerotier or false;
       zerotierNetworks = vpn.zerotier_networks or [ ];
+      easytier = vpn.easytier or false;
+      easytierGui = vpn.easytier_gui or false;
+      easytierNetwork = vpn.easytier_network or "";
+      easytierPeers = vpn.easytier_peers or [ ];
+      easytierIpv4 = vpn.easytier_ipv4 or "";
+      # The encrypted network secret lies beside machine.toml.
+      easytierSopsFile = if vpn.easytier or false then dirOf file + "/easytier.yaml" else null;
     };
     adminNetwork = admin.network or "0.0.0.0/0";
     adminAuthorizedKeys = lib.optional ((admin.ssh_public_key or "") != "") admin.ssh_public_key;

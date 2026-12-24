@@ -7,7 +7,9 @@ from pathlib import Path
 
 from .config import ConfigError, DEFAULTS, enable_standard_extras, validate_machine, validate_public_key
 from .deployment import PreparationError, check_destination, summary
-from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
+from .editors import (
+    easytier_name_check, edit_applications, edit_desktop, edit_files, edit_hardware, edit_text, files_summary,
+)
 from .revisions import Revision, UpdateCheck, pick_explicit_revision, public_revision, revision_report
 from .ssh_keys import choose_public_key
 from .hardware import describe_inventory, eligible_disks, machine_hardware, probe
@@ -235,9 +237,21 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
             q.Choice("WireGuard — NetworkManager import", value="wireguard", checked=m["vpn"]["wireguard"]),
             q.Choice("Tailscale — отделна услуга + Trayscale GUI", value="tailscale", checked=m["vpn"]["tailscale"]),
             q.Choice("ZeroTier — отделна услуга; настройка през admin/CLI", value="zerotier", checked=m["vpn"]["zerotier"]),
+            q.Choice("EasyTier — услуга; мрежата се задава тук", value="easytier", checked=m["vpn"]["easytier"]),
+            *([q.Choice("EasyTier GUI — отваря се с admin парола", value="easytier_gui", checked=m["vpn"]["easytier_gui"])]
+              if m["role"] != "thin" else []),
         ]))
-        for name in ("wireguard", "tailscale", "zerotier"):
+        for name in ("wireguard", "tailscale", "zerotier", "easytier", "easytier_gui"):
             m["vpn"][name] = name in enabled
+        if not m["vpn"]["easytier"]:
+            m["vpn"].update(easytier_network="", easytier_peers=[], easytier_ipv4="")
+        else:
+            m["vpn"]["easytier_network"] = ask(q.text("Име на EasyTier мрежата:", default=m["vpn"]["easytier_network"],
+                                                      validate=easytier_name_check)).strip()
+            if not edit_text(m, q, "vpn", "easytier_peers", "EasyTier peers, разделени с интервал (може празно):"):
+                raise Cancelled
+            if not edit_text(m, q, "vpn", "easytier_ipv4", "EasyTier IPv4 (напр. 10.144.144.2/24; празно = DHCP):"):
+                raise Cancelled
         m["vpn"]["zerotier_networks"] = []
         if m["vpn"]["zerotier"]:
             while True:
@@ -282,7 +296,6 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
         # tools. The dashboard can accept them without replaying related prompts.
         if m["profile"] == "standard":
             m["apps"]["pdf_editor"] = "both"
-        from .remote_support import choose as choose_support
         from .thin_client import edit_connections
 
         return install_sections(m, dest, q, inventory, disks, choose_role, {
@@ -291,7 +304,6 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
             "desktop": lambda: edit_desktop(m, terminal),
             "comma": temporary_apps, "files": lambda: edit_files(m, terminal), "access": access,
             "connections": lambda: edit_connections(m, terminal),
-            "support": lambda: choose_support(m, terminal, ask),
         }, ask, source=source, generate_passwords=args.generate_passwords,
             revision_options=getattr(args, "revision_options", None), nixpkgs=getattr(args, "nixpkgs", None))
 
@@ -426,13 +438,11 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
                 Section("programs", "Приложения", f"{machine['apps']['browser']} · {office}"
                         + (f"\nДопълнителни · {', '.join(packages)}" if packages else "")),
             ])
-        sections.append(Section("files", "Файлове и мрежа" if role != "thin" else "Мрежа",
-                                "Синхронизация, споделяне и VPN" if role != "thin" else "VPN"))
+        sections.append(Section("files", "Мрежа и свързаност", files_summary(machine)))
         if role != "office":
             sections.append(Section("connections", "Отдалечени връзки" if connections_selected else "! Отдалечени връзки",
                                     "Профили за отдалечена работа" if connections_selected else "Добави връзка"))
         sections.extend([
-            Section("support", "Отдалечена поддръжка", f"RustDesk · {machine['remote_support']['mode']}"),
             Section("advanced", "Разширени", "Хардуер, профил и временни приложения"),
         ])
         sections.append(Section("review", "Преглед", "Попълни " + ", ".join(missing) if missing else "Готово за преглед и build"))

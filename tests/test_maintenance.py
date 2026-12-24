@@ -299,7 +299,7 @@ class EditTests(unittest.TestCase):
                          side_effect=None if published else ConfigError("unavailable")),
             patch.object(m, "supports_packages", side_effect=lambda pin: pin != PIN or packages) as self.capability,
             patch.object(m, "choose_software", side_effect=program_selection) as self.software,
-            patch.object(m, "choose_remote_support", side_effect=rustdesk),
+            patch("nix2office.remote_support.choose", side_effect=rustdesk),
             patch.object(m.SoftwareCatalog, "check_packages", return_value={"mousepad": "0.6"}) as self.package_check,
             patch.object(m, "prepare_rustdesk_secret") as self.prepare_secret,
             patch.object(m, "run") as self.build,
@@ -535,7 +535,8 @@ class EditTests(unittest.TestCase):
                 public_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             )
 
-        self.assertEqual(self.edit(["rustdesk", "review", None], [False], rustdesk=enable), 130)
+        self.assertEqual(self.edit(["files", "review", None], [False], rustdesk=enable,
+                                   app_fields=("support", None)), 130)
         self.assertIn("rustdesk.yaml: създаване", self.reports[0])
         self.assertIn('remote_support.mode: "off" → "unattended"', self.reports[0])
         self.prepare_secret.assert_not_called()

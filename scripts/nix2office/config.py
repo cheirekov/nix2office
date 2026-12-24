@@ -39,7 +39,8 @@ DEFAULTS = {
     "apps": {"browser": "firefox-esr", "office": "libreoffice", "pdf_editor": "pdfarranger", "nextcloud": True, "artcraft": False, "extra": [], "packages": [], "upstream_pins": {}},
     "keyboard": {"bulgarian": "phonetic"},
     "sharing": {"mode": "client", "workgroup": "WORKGROUP", "folder": "Shared", "network": "0.0.0.0/0", "read_only": False},
-    "vpn": {"wireguard": True, "tailscale": False, "zerotier": False, "zerotier_networks": []},
+    "vpn": {"wireguard": True, "tailscale": False, "zerotier": False, "zerotier_networks": [],
+            "easytier": False, "easytier_gui": False, "easytier_network": "", "easytier_peers": [], "easytier_ipv4": ""},
     "admin": {"network": "0.0.0.0/0", "ssh_public_key": ""},
     "hardware": {"cpu": "", "cpu_vendor": "unknown", "cpu_family": 0, "cpu_model": 0, "cpu_max_mhz": 0,
                  "frequency_drivers": [], "frequency_governors": [], "frequency_current_governors": [],
@@ -152,6 +153,28 @@ def validate_public_key(value):
             raise ValueError
     except (ValueError, UnicodeError, struct.error):
         raise ConfigError("admin.ssh_public_key: expected one OpenSSH public key, never a private key.") from None
+
+
+def validate_easytier(vpn):
+    name = text(vpn["easytier_network"], "vpn.easytier_network", 64)
+    peers = vpn["easytier_peers"]
+    if not isinstance(peers, list) or any(
+            not isinstance(peer, str) or len(peer) > 255
+            or not re.fullmatch(r"(tcp|udp|ws|wss|wg|quic|txt|srv|http|https)://[A-Za-z0-9._~:/?#\[\]@%=&+-]+", peer)
+            for peer in peers):
+        raise ConfigError("vpn.easytier_peers: очакват се адреси като tcp://vpn.example.com:11010.")
+    address = text(vpn["easytier_ipv4"], "vpn.easytier_ipv4")
+    if address:
+        try:
+            if not re.fullmatch(r"[0-9.]+(/([1-9]|[12][0-9]|30))?", address):
+                raise ValueError
+            ipaddress.IPv4Interface(address)
+        except ValueError:
+            raise ConfigError("vpn.easytier_ipv4: очаква се IPv4 адрес, напр. 10.144.144.2/24.") from None
+    if vpn["easytier"] and not name.strip():
+        raise ConfigError("vpn.easytier_network: въведи име на EasyTier мрежата.")
+    if not vpn["easytier"] and (name or peers or address):
+        raise ConfigError("Включи vpn.easytier, преди да задаваш мрежа, peers или IPv4.")
 
 
 def validate_machine(raw):
@@ -279,7 +302,7 @@ def validate_machine(raw):
     validate_public_key(m["admin"]["ssh_public_key"])
     for field, value in (("boot_splash", m["boot_splash"]), ("apps.nextcloud", m["apps"]["nextcloud"]), ("apps.artcraft", m["apps"]["artcraft"]),
                          ("sharing.read_only", sharing["read_only"]),
-                         *(("vpn." + k, m["vpn"][k]) for k in ("wireguard", "tailscale", "zerotier"))):
+                         *(("vpn." + k, m["vpn"][k]) for k in ("wireguard", "tailscale", "zerotier", "easytier", "easytier_gui"))):
         if type(value) is not bool:
             raise ConfigError(f"{field}: expected true or false.")
     networks = m["vpn"]["zerotier_networks"]
@@ -287,6 +310,7 @@ def validate_machine(raw):
         raise ConfigError("vpn.zerotier_networks: expected a list of 16-digit hexadecimal network IDs.")
     if networks and not m["vpn"]["zerotier"]:
         raise ConfigError("Enable vpn.zerotier before supplying its network IDs.")
+    validate_easytier(m["vpn"])
     for key, value in m["devices"].items():
         if type(value) is not bool:
             raise ConfigError(f"devices.{key}: expected true or false.")
@@ -440,6 +464,9 @@ def dump_machine(machine):
         arrays_of_tables = {}
         for key, value in values.items():
             if section == "apps" and key in ("packages", "upstream_pins") and not value:
+                continue
+            # Older pinned revisions reject unknown keys.
+            if section == "vpn" and key.startswith("easytier") and not value:
                 continue
             if section == "thin_client" and key in ("kep_provider", "usb_storage", "allow_other_account", "allow_personal_connections", "aws_workspaces", "native_clients") and not value:
                 continue

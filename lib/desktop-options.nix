@@ -123,5 +123,40 @@ in
       default = [ ];
       description = "Public ZeroTier network IDs. Removing one does not automatically leave it.";
     };
+    easytier = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Run EasyTier as a system service in the configured network.";
+    };
+    easytierGui = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Install the official EasyTier GUI. It asks for an administrator password on start.";
+    };
+    easytierNetwork = mkOption {
+      type = types.str;
+      default = "";
+      description = "EasyTier network name used by the service.";
+    };
+    easytierPeers = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Peers the service connects to, e.g. tcp://vpn.example.com:11010.";
+    };
+    easytierIpv4 = mkOption {
+      type = types.str;
+      default = "";
+      description = "Static IPv4 CIDR in the EasyTier network; empty uses DHCP.";
+    };
+    easytierSopsFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      description = "SOPS file holding the network secret under the key secret.";
+    };
+    easytierSecretFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Runtime path of the EasyTier network secret.";
+    };
   };
 }

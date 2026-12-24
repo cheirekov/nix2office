@@ -33,5 +33,19 @@
     "asset": "DriveCraft-{version}-linux-x64.tar.gz",
     "version": "0.23.0",
     "hash": "sha256-9jB0QFPo6jNwAueEtb9caMGfmPM/QEJy2moCuS1hFxI="
+  },
+  "easytier": {
+    "group": "vpn",
+    "repository": "EasyTier/EasyTier",
+    "asset": "easytier-linux-x86_64-v{version}.zip",
+    "version": "2.7.2",
+    "hash": "sha256-V3iSTuoV/IP1AZy8JvV4u30g6eWXyTBiRNNWEwSxMp8="
+  },
+  "easytier-gui": {
+    "group": "vpn",
+    "repository": "EasyTier/EasyTier",
+    "asset": "easytier-gui_{version}_amd64.deb",
+    "version": "2.7.2",
+    "hash": "sha256-zyAPM9OsLwoDsPZguh28QqrounoRTMJykJm3/0XbmEc="
   }
 }

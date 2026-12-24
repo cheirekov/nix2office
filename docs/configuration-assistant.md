@@ -132,6 +132,8 @@ The VPN menu selects installed clients/services, not credentials:
   can operate the local client. Sign in through Trayscale after installation.
   Trayscale is a separate tray app, not a NetworkManager plugin. No exit-node or
   subnet-router role is enabled by this template.
+- **EasyTier:** a system service, the official GUI, or both. See the
+  [Bulgarian EasyTier guide](easytier-bg.md).
 - **ZeroTier:** its daemon, optional public network IDs in TOML, and admin CLI
   management (`sudo zerotier-cli join NETWORK_ID`). The network controller may
   require approval. There is no bundled NetworkManager plugin or ZeroTier GUI.
