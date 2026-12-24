@@ -101,6 +101,10 @@ class SoftwareTests(unittest.TestCase):
         self.assertIn("+ wine", navigate.call_args.args[2][0].detail)
         self.assertEqual(machine["apps"]["packages"], ["wine"])
 
+    def test_built_in_fonts_are_not_added_as_packages(self):
+        with self.assertRaisesRegex(ConfigError, "вече включени"):
+            validate_machine({"disk": DISK, "apps": {"packages": ["corefonts"]}})
+
     def test_unfree_results_follow_the_selected_revision(self):
         rows = [{"attr": "test-editor", "name": "test-editor", "version": "1",
                  "description": "Editor", "unfree": True}]

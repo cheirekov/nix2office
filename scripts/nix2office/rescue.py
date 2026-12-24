@@ -16,6 +16,7 @@ from .draft import directory, load, save
 from .config import ConfigError, load_machine
 from .deployment import PreparationError, check_destination, pinned_source, prepare
 from .hardware import probe
+from .maintenance import write_standard_extras
 from .revisions import Revision, checked_update, source_sha
 from .system_updates import check_system_update
 from .tui import INSTALL_PROGRESS_PREFIX, TerminalMenus, plain_output
@@ -230,6 +231,10 @@ def install(args):
                 run(["git", "-C", str(dest), "add", "--", "hardware.json"])
             machine = load_machine(dest / "machine.toml")
             hostname, disk = machine["hostname"], machine["disk"]
+            # A saved deployment may predate the standard extras; the file is valid here.
+            extras_note = ""
+            if (args.resume or args.prepared) and write_standard_extras(dest):
+                extras_note = "В machine.toml са включени стандартните шрифтове и unfree firmware."
             # Git flakes include tracked deployment files, never the ignored age keys.
             command = [sys.executable, str(Path(__file__).resolve().parents[1] / "install-built.py"),
                        "--target", f"nixos@{host}", "--socket", str(socket), "--disk", disk,
@@ -242,6 +247,7 @@ def install(args):
                             f"{dest}#nixosConfigurations.{hostname}.config.system.build.diskoScript"])
                 screen.status("Проверка на целевия диск…")
                 screen.run(command)
+            q.details = "\n".join(filter(None, (extras_note, q.details)))
             if not ask(q.confirm("Build и проверките приключиха. Да започна инсталация?", default=False)):
                 q.result("Готов локален build", f"Готов build в {dest}.\n\n"
                          + recovery_command(host, dest, resume=args.resume))

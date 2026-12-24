@@ -37,6 +37,16 @@ extra = ["vlc", "remmina"]
 [vpn]
 wireguard = false
 """
+# The same deployment before the standard extras were written to every machine.toml.
+WITHOUT_EXTRAS = MACHINE
+MACHINE += """
+[fonts]
+office_fallbacks = true
+microsoft_core = true
+
+[devices]
+unfree_firmware = true
+"""
 
 class MaintenanceTests(unittest.TestCase):
     def test_existing_rdp_secret_requires_confirmation_for_new_destination(self):
@@ -454,9 +464,8 @@ class EditTests(unittest.TestCase):
 
     def test_revision_and_fonts_diff(self):
         settings = tomllib.loads(MACHINE)
-        self.machine.write_text(MACHINE + "\n[fonts]\nmicrosoft_core = false\n", encoding="utf-8")
+        self.machine.write_text(MACHINE.replace("microsoft_core = true", "microsoft_core = false"), encoding="utf-8")
         self.assertEqual(self.edit(["review"], [True], revision="c" * 40), 0)
-        settings["fonts"] = {"microsoft_core": True}
         self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)
         self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(EXPLICIT))
         self.assertEqual((self.deployment / "secrets.yaml").read_text(), "TEST_ONLY")
@@ -471,6 +480,23 @@ class EditTests(unittest.TestCase):
         settings["tools"] = {"comma": True}
         self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)
         self.assertNotIn("fonts.", self.reports[0])
+
+    def test_absent_standard_extras_are_written_for_an_older_pin(self):
+        self.machine.write_text(WITHOUT_EXTRAS, encoding="utf-8")
+        self.assertEqual(self.edit(["review"], [True]), 0)
+        settings = tomllib.loads(self.machine.read_text(encoding="utf-8"))
+        self.assertEqual(settings["fonts"], {"microsoft_core": True})
+        self.assertEqual(settings["devices"], {"unfree_firmware": True})
+        self.assertIn("fonts.microsoft_core: false → true", self.reports[0])
+        self.assertIn("devices.unfree_firmware: false → true", self.reports[0])
+
+    def test_saved_deployment_gets_standard_extras_once(self):
+        self.machine.write_text(WITHOUT_EXTRAS + "\n[devices]\nunfree_firmware = false # keep comment\n", encoding="utf-8")
+        self.assertTrue(m.write_standard_extras(self.deployment))
+        text = self.machine.read_text(encoding="utf-8")
+        self.assertIn("unfree_firmware = true  # keep comment", text)
+        self.assertTrue(all(tomllib.loads(text)["fonts"].values()))
+        self.assertFalse(m.write_standard_extras(self.deployment))
 
     def test_rustdesk_secret_is_reviewed_before_preparation(self):
         def enable(draft, q, ask):

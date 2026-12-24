@@ -14,7 +14,10 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
 import tomllib
 
-from .config import ConfigError, enable_standard_extras, load_machine, toml_value, validate_machine
+from .config import (
+    ConfigError, as_recorded, enable_standard_extras, load_machine, missing_standard_extras,
+    toml_value, validate_machine,
+)
 from .deployment import (
     PreparationError, _write, check_destination, pinned_source, prepare,
     prepare_rdp_secret, prepare_rustdesk_secret, summary,
@@ -165,6 +168,16 @@ def render_machine(original, changes):
     return "".join(f"{key} = {toml_value(value)}\n" for key, value in raw.items())
 
 
+def write_standard_extras(deployment):
+    """Turn on the standard extras of a saved deployment. Return whether it changed."""
+    path = deployment / "machine.toml"
+    original = path.read_text(encoding="utf-8")
+    changes = missing_standard_extras(tomllib.loads(original))
+    if changes:
+        _write(path, render_machine(original, changes))
+    return bool(changes)
+
+
 def review(before, after, source, selected_source, catalog, lock_path, new_rustdesk_secret, new_rdp_secret=False):
     changes = {}
     if after["role"] != "thin":
@@ -229,9 +242,10 @@ def edit(deployment, revision):
     flake_path = deployment / "flake.nix"
     original_machine = machine_path.read_text(encoding="utf-8")
     try:
-        before = validate_machine(tomllib.loads(original_machine))
+        raw_machine = tomllib.loads(original_machine)
     except tomllib.TOMLDecodeError:
         raise ConfigError("Cannot read machine.toml (TOMLDecodeError); check its syntax.") from None
+    before = as_recorded(validate_machine(raw_machine), raw_machine)
     machine = deepcopy(before)
     original_flake = flake_path.read_text(encoding="utf-8")
     extras_enabled = enable_standard_extras(machine)

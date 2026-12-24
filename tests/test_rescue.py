@@ -56,6 +56,7 @@ class RescueBoundaries(unittest.TestCase):
         destination = Path(private.name) / '.deployment'
         destination.mkdir()
         (destination / 'machine.toml').touch()
+        self.destination = destination
         args = SimpleNamespace(config=None, update=False, check=False, probe=False, recommend=False,
             hardware_json=None, ssh_socket=None, ssh_config=None, target='192.0.2.10', output=destination,
             resume=not (fresh or dashboard), prepared=fresh and not dashboard, project=Path('/tmp'), source=None)
@@ -164,6 +165,9 @@ class RescueBoundaries(unittest.TestCase):
 
     def test_resume_never_loses_resume_flag_and_reboot_is_optional(self):
         calls=self.simulate([True,True,False],typed='/dev/disk/by-id/ata-EXAMPLE')
+        saved = (self.destination / 'machine.toml').read_text()
+        self.assertIn('unfree_firmware = true', saved)
+        self.assertIn('microsoft_core = true', saved)
         execute=[c for c in calls if '--execute' in c]
         self.assertEqual(len(execute),1)
         self.assertIn('--resume',execute[0])

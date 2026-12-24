@@ -79,6 +79,24 @@ def enable_standard_extras(machine):
     return changed
 
 
+def missing_standard_extras(raw):
+    """Changes which write every standard extra into a parsed machine.toml."""
+    changes = {}
+    for section, key in STANDARD_EXTRAS:
+        if raw.get(section, {}).get(key) is not True:
+            changes.setdefault(section, {})[key] = True
+    return changes
+
+
+def as_recorded(machine, raw):
+    """Show an absent key the way an older pinned revision builds it."""
+    recorded = {section: dict(value) if isinstance(value, dict) else value for section, value in machine.items()}
+    for section, key in STANDARD_EXTRAS:
+        if key not in raw.get(section, {}):
+            recorded[section][key] = key == "office_fallbacks"
+    return recorded
+
+
 def text(value, field, limit=512):
     if not isinstance(value, str) or len(value) > limit or any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise ConfigError(f"{field}: expected text without control characters (up to {limit} characters).")

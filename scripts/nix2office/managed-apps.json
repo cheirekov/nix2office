@@ -7,6 +7,6 @@
   "rustdesk(-flutter)?": "Отдалечени връзки и RustDesk поддръжка",
   "freerdp[0-9]*": "RDP профили в Hybrid",
   "tailscale|trayscale|zerotierone|wireguard-tools": "VPN инструменти",
-  "corefonts|carlito|caladea": "Шрифтове",
+  "corefonts|carlito|caladea": "вградените шрифтове, вече включени",
   "cups|sane-airscan|simple-scan": "Печат и сканиране"
 }
