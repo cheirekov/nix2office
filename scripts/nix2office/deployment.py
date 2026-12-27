@@ -11,7 +11,7 @@ import subprocess
 from urllib.parse import parse_qs, urlparse
 
 from .config import ConfigError, KEP_PROVIDERS, KIOSK_CLIENTS, dump_machine, kiosk_client_names, load_machine, validate_machine
-from .wireguard import imported_env, matching_env
+from .wireguard import imported_env, matching_env, profile_digest, secret_matches
 
 
 class PreparationError(RuntimeError):
@@ -234,15 +234,28 @@ def prepare_tailscale_secret(machine, dest, *, menus=None):
     _write_secret(dest, 'tailscale.yaml', {'auth-key': key})
 
 
+def wireguard_secret_action(vpn, dest):
+    """What has to happen with wireguard.yaml: nothing, create it, or replace it."""
+    if not vpn['wireguard_public_key']:
+        return ''
+    if not (dest/'wireguard.yaml').exists():
+        return 'създаване'
+    # A file left by an interrupted replacement belongs to another profile.
+    if imported_env(vpn) or not secret_matches(vpn, dest/'wireguard.yaml'):
+        return 'замяна'
+    return ''
+
+
 def prepare_wireguard_secret(machine, dest, *, menus=None):
     vpn = machine['vpn']
-    if not vpn['wireguard_public_key']:
+    # A newly imported .conf replaces the old keys; otherwise a matching file is kept.
+    if not wireguard_secret_action(vpn, dest):
+        if vpn['wireguard_public_key']:
+            # An earlier attempt may have written the file and failed before adding it.
+            run('git', '-C', str(dest), 'add', 'wireguard.yaml')
         return
     env = imported_env(vpn)
-    # A newly imported .conf replaces the old keys; otherwise an existing file is kept.
     if env is None:
-        if (dest/'wireguard.yaml').exists():
-            return
         if not os.isatty(0) or not os.isatty(2):
             raise PreparationError("WireGuard ключовете липсват. Пуснете #maintain в интерактивен терминал.")
         label = 'Път до WireGuard .conf файла за записания профил:'
@@ -250,7 +263,8 @@ def prepare_wireguard_secret(machine, dest, *, menus=None):
         if path is None:
             raise KeyboardInterrupt
         env = matching_env(vpn, path)
-    _write_secret(dest, 'wireguard.yaml', {'env': env})
+    # sops keeps *_unencrypted values readable, so the profile can be checked without the keys.
+    _write_secret(dest, 'wireguard.yaml', {'env': env, 'profile_unencrypted': profile_digest(vpn)})
 
 
 def prepare_rdp_secret(machine, dest, *, menus=None):

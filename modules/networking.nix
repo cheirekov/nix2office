@@ -51,7 +51,10 @@ let
       addresses = lib.filter ours cfg.vpn.wireguardAddresses;
       isAddress = value: lib.hasInfix ":" value || builtins.match "[0-9.]+" value != null;
       servers = lib.filter (value: isAddress value && ours value) cfg.vpn.wireguardDns;
-      domains = lib.filter (value: !isAddress value) cfg.vpn.wireguardDns;
+      # Search domains go to IPv4, or to IPv6 when the interface has no IPv4 address.
+      domains = lib.optionals (
+        isV6 != lib.any (value: !lib.hasInfix ":" value) cfg.vpn.wireguardAddresses
+      ) (lib.filter (value: !isAddress value) cfg.vpn.wireguardDns);
       list = values: lib.concatMapStrings (value: "${value};") values;
     in
     if addresses == [ ] then

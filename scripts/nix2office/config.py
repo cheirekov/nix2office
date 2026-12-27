@@ -201,6 +201,14 @@ def validate_wireguard(vpn):
         raise ConfigError("WireGuard: нужни са Address и AllowedIPs като адреси с префикс.") from None
     if any(not re.fullmatch(r"[A-Za-z0-9.:_-]{1,253}", value) for value in lists["dns"]):
         raise ConfigError("vpn.wireguard_dns: очакват се IP адреси или домейни.")
+    families = {ipaddress.ip_interface(value).version for value in lists["addresses"]}
+    for value in lists["dns"]:
+        try:
+            version = ipaddress.ip_address(value).version
+        except ValueError:
+            continue
+        if version not in families:
+            raise ConfigError(f"WireGuard: DNS сървър по IPv{version} изисква и IPv{version} Address.")
     if numbers["mtu"] and not 576 <= numbers["mtu"] <= 9200:
         raise ConfigError("vpn.wireguard_mtu: извън допустимия диапазон.")
     if not 0 <= numbers["keepalive"] <= 65535:

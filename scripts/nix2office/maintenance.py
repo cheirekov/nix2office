@@ -22,6 +22,7 @@ from .deployment import (
     PreparationError, _write, allow_unfree, check_destination, pinned_source, prepare,
     prepare_easytier_secret, prepare_rdp_secret, prepare_rustdesk_secret,
     prepare_tailscale_secret, prepare_wireguard_secret, summary,
+    wireguard_secret_action,
 )
 from .editors import edit_applications, edit_desktop, edit_files, edit_hardware, files_summary
 from .revisions import Revision, UpdateCheck, checked_update, pick_explicit_revision, revision_report, source_sha
@@ -31,7 +32,7 @@ from .ssh_keys import agent_keys, fingerprint
 from .thin_client import edit_connections
 from .tui import Section, TerminalMenus, choose_section, copy_with_progress, dashboard_session, plain_output, transfer_size
 from .upstream import check_updates, require_upstream_pins, required_upstream, selected_packages
-from .wireguard import imported_env
+from .wireguard import pending_imports, restore_imports
 from .system_updates import check_system_update, pin_system, system_pin
 
 
@@ -349,6 +350,7 @@ def edit(deployment, revision):
         q.section = next(entry.label for entry in entries if entry.key == section)
         q.details = ""
         draft = deepcopy(machine)
+        imports = pending_imports()
         candidate = selected_source
         candidate_system = selected_system
         def catalog_editor():
@@ -495,12 +497,7 @@ def edit(deployment, revision):
                 new_easytier_secret = machine["vpn"]["easytier"] and not (deployment / "easytier.yaml").exists()
                 new_tailscale_secret = (machine["vpn"]["tailscale_auth_key"]
                                         and not (deployment / "tailscale.yaml").exists())
-                wireguard_secret = ""
-                if machine["vpn"]["wireguard_public_key"]:
-                    if not (deployment / "wireguard.yaml").exists():
-                        wireguard_secret = "създаване"
-                    elif imported_env(machine["vpn"]):
-                        wireguard_secret = "замяна"
+                wireguard_secret = wireguard_secret_action(machine["vpn"], deployment)
                 if (uses_rdp_secret and (new_rdp_secret or before["thin_client"]["credentials"] != "sops")
                         and 'sops.secrets.rdp-password' not in original_flake):
                     raise ConfigError("Този deployment flake няма RDP интеграция със SOPS. Запази интерактивен вход.")
@@ -554,8 +551,10 @@ def edit(deployment, revision):
             selected_source = candidate
             selected_system = candidate_system
         except KeyboardInterrupt:
+            restore_imports(imports)
             status = "Отказано. Избери раздел."
         except (ConfigError, PreparationError) as error:
+            restore_imports(imports)
             status = str(error)
 
     check_destination(deployment, update=True)
@@ -577,7 +576,7 @@ def edit(deployment, revision):
         prepare_easytier_secret(machine, deployment, menus=q)
     if new_tailscale_secret:
         prepare_tailscale_secret(machine, deployment, menus=q)
-    if wireguard_secret:
+    if machine["vpn"]["wireguard_public_key"]:
         prepare_wireguard_secret(machine, deployment, menus=q)
     updated_flake = original_flake
     if selected_source != source:

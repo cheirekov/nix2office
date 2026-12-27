@@ -133,6 +133,9 @@ class WireGuardTests(unittest.TestCase):
             (conf(extra_interface=PRIVATE), "неразпознат ред"),
             (conf(extra_interface="q" * 43 + "="), "неразпознат ред"),
             (conf(private="TEST-ONLY-value"), "PrivateKey"),
+            (conf(private=PUBLIC), "съвпада със секретен ключ"),
+            (conf(extra_peer=f"PresharedKey = {PUBLIC}"), "съвпада със секретен ключ"),
+            (conf().replace(", fd00::2/128", "").replace("10.9.0.1, office", "fd00::1, office"), "IPv6 Address"),
             (conf(extra_interface=f"PrivateKey = {PRIVATE}"), "повече от веднъж"),
         )
         for text, expected in cases:
@@ -143,17 +146,42 @@ class WireGuardTests(unittest.TestCase):
             for secret in (PRIVATE, "TEST-ONLY-value", "q" * 43):
                 self.assertNotIn(secret, message)
 
+    def test_secret_of_another_profile_is_not_reused(self):
+        machine = self.imported()
+        with patch.object(deployment, "run") as run:
+            run.return_value.stdout = f"profile_unencrypted: {wireguard.profile_digest(machine['vpn'])}\n"
+            deployment.prepare_wireguard_secret(machine, self.dest)
+        wireguard._imported.clear()
+        self.assertEqual(deployment.wireguard_secret_action(machine["vpn"], self.dest), "")
+        with patch.object(deployment, "run") as run:
+            deployment.prepare_wireguard_secret(machine, self.dest)
+        run.assert_called_once_with("git", "-C", str(self.dest), "add", "wireguard.yaml")
+        machine["vpn"]["wireguard_autoconnect"] = True
+        self.assertEqual(deployment.wireguard_secret_action(machine["vpn"], self.dest), "")
+        machine["vpn"]["wireguard_endpoint"] = "moved.example.org:51820"
+        self.assertEqual(deployment.wireguard_secret_action(machine["vpn"], self.dest), "замяна")
+
+    def test_discarded_edit_forgets_its_keys(self):
+        machine = self.imported()
+        saved = wireguard.pending_imports()
+        self.conf.write_text(conf(private="D" * 42 + "E=", extra_peer=f"PresharedKey = {SHARED}"))
+        wireguard.import_profile(copy.deepcopy(machine["vpn"]), str(self.conf))
+        self.assertIn("D" * 42, wireguard.imported_env(machine["vpn"]))
+        wireguard.restore_imports(saved)
+        self.assertIn(PRIVATE, wireguard.imported_env(machine["vpn"]))
+
     def test_secret_file_is_kept_until_a_new_conf_is_imported(self):
         machine = self.imported()
         secret = self.dest / "wireguard.yaml"
         with patch.object(deployment, "run") as run:
-            run.return_value.stdout = "first\n"
+            first = f"first\nprofile_unencrypted: {wireguard.profile_digest(machine['vpn'])}\n"
+            run.return_value.stdout = first
             deployment.prepare_wireguard_secret(machine, self.dest)
-            self.assertEqual(secret.read_text(), "first\n")
+            self.assertEqual(secret.read_text(), first)
             wireguard._imported.clear()
             run.return_value.stdout = "second\n"
             deployment.prepare_wireguard_secret(machine, self.dest)
-            self.assertEqual(secret.read_text(), "first\n")
+            self.assertEqual(secret.read_text(), first)
             wireguard.import_profile(machine["vpn"], str(self.conf))
             deployment.prepare_wireguard_secret(machine, self.dest)
             self.assertEqual(secret.read_text(), "second\n")

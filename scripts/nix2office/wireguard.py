@@ -3,6 +3,7 @@
 Error messages never repeat a value from the file.
 """
 import base64
+import hashlib
 import ipaddress
 import json
 from pathlib import Path
@@ -99,6 +100,10 @@ def parse_conf(text):
               "wireguard_keepalive": numbers["PersistentKeepalive"],
               "wireguard_preshared_key": preshared}
     _key(public["wireguard_public_key"], "PublicKey")
+    # A secret pasted as the peer key would end up in machine.toml and the Nix store.
+    secrets = {base64.b64decode(line.split("=", 1)[1]) for line in env.splitlines()}
+    if base64.b64decode(public["wireguard_public_key"]) in secrets:
+        raise ConfigError("WireGuard: PublicKey на [Peer] съвпада със секретен ключ от файла.")
     validate_wireguard({"wireguard": True, **public})
     return public, env
 
@@ -109,6 +114,29 @@ def read_conf(path):
     except (OSError, UnicodeError, RuntimeError):
         raise ConfigError("WireGuard: файлът не може да се прочете.") from None
     return parse_conf(text)
+
+
+def profile_digest(vpn):
+    """Tie a secret file to the profile its keys were imported with."""
+    return hashlib.sha256(_fingerprint(vpn).encode()).hexdigest()
+
+
+def secret_matches(vpn, path):
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    return f"profile_unencrypted: {profile_digest(vpn)}" in text.splitlines()
+
+
+def pending_imports():
+    return dict(_imported)
+
+
+def restore_imports(saved):
+    """Forget the keys of an edit which was discarded."""
+    _imported.clear()
+    _imported.update(saved)
 
 
 def import_profile(vpn, path):
