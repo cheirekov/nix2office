@@ -310,6 +310,8 @@ let
     assert c.services.tailscale.enable == variant.services;
     assert c.services.zerotierone.enable == variant.services;
     assert (builtins.hasAttr "easytier" c.systemd.services) == variant.services;
+    assert
+      !variant.services || lib.hasInfix "--private-mode true" c.systemd.services.easytier.script;
     assert builtins.elem 11010 c.networking.firewall.allowedUDPPorts == variant.services;
     assert !(variant.services && !thin) || c.security.polkit.enablePkexecWrapper;
     assert

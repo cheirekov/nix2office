@@ -25,6 +25,9 @@ let
     # The GUI and easytier-cli manage the service through this local portal.
     "--rpc-portal"
     "127.0.0.1:15888"
+    # Do not serve or relay networks that cannot prove they share this secret.
+    "--private-mode"
+    "true"
   ]
   ++ (
     if cfg.vpn.easytierIpv4 == "" then
