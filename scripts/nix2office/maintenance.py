@@ -14,19 +14,20 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
 import tomllib
 
+from .agent import configured
 from .config import (
     OPTIONAL_VPN_KEYS, ConfigError, as_recorded, enable_standard_extras, load_machine, missing_standard_extras,
     toml_value, validate_machine,
 )
 from .deployment import (
     PreparationError, _write, allow_unfree, check_destination, pinned_source, prepare,
-    prepare_easytier_secret, prepare_rdp_secret, prepare_rustdesk_secret,
+    prepare_agent, prepare_easytier_secret, prepare_rdp_secret, prepare_rustdesk_secret,
     prepare_tailscale_secret, prepare_wireguard_secret, summary,
     wireguard_secret_action,
 )
 from .editors import edit_applications, edit_desktop, edit_files, edit_hardware, files_summary
 from .revisions import Revision, UpdateCheck, checked_update, pick_explicit_revision, revision_report, source_sha
-from .software import (SoftwareCatalog, choose_software, missing_builds, package_delta, require_vpn_support,
+from .software import (SoftwareCatalog, choose_software, missing_builds, package_delta, require_agent_support, require_vpn_support,
                        show_package_changes, supports_packages)
 from .ssh_keys import agent_keys, fingerprint
 from .thin_client import edit_connections
@@ -51,6 +52,7 @@ EDITABLE = {
             "wireguard_addresses", "wireguard_dns", "wireguard_mtu", "wireguard_public_key",
             "wireguard_endpoint", "wireguard_allowed_ips", "wireguard_keepalive", "wireguard_autoconnect",
             "wireguard_preshared_key"),
+    "agent": ("mode",),
     "thin_client": ("profiles", "portals", "credentials", "redirect", "kep_provider", "usb_storage",
                     "allow_other_account", "allow_personal_connections", "fullscreen",
                     "unicode_keyboard", "gfx", "startup", "startup_profile",
@@ -66,6 +68,7 @@ def remote(ssh, command, **kwargs):
     return run(ssh + [command], **kwargs)
 
 
+AGENT_BUSY = 75
 TARGET = re.compile(r'admin@[A-Za-z0-9][A-Za-z0-9.-]*')
 SYSTEM_PATH = re.compile(r'/nix/store/[a-z0-9]{32}-nixos-system-[A-Za-z0-9.+_-]+')
 
@@ -143,6 +146,11 @@ def render_machine(original, changes):
             if not count:
                 updated = assignment + "\n" + updated
             continue
+        if section == "agent" and fields.get("mode") == "off":
+            # Older pinned revisions reject the section itself.
+            raw.pop("agent", None)
+            updated = re.sub(r"^\[agent\][^\n]*\n.*?(?=^\[|\Z)", "", updated, count=1, flags=re.M | re.S)
+            continue
         table = raw.setdefault(section, {})
         table.update(fields)
         if section == "apps" and fields.get("packages") == []:
@@ -197,7 +205,7 @@ def write_standard_extras(deployment):
 
 def review(before, after, source, selected_source, catalog, lock_path, new_rustdesk_secret, new_rdp_secret=False, *,
            adds_unfree=False, new_easytier_secret=False, new_tailscale_secret=False,
-           wireguard_secret=""):
+           wireguard_secret="", new_agent=False):
     changes = {}
     if after["role"] != "thin":
         print("Приложения за добавяне, премахване и обновяване")
@@ -235,6 +243,10 @@ def review(before, after, source, selected_source, catalog, lock_path, new_rustd
         print("  tailscale.yaml: създаване на криптиран Tailscale auth key")
     if wireguard_secret:
         print(f"  wireguard.yaml: {wireguard_secret} на криптираните WireGuard ключове")
+    if new_agent:
+        print("  nixagent.json и nixagent.yaml: импорт на адреса и криптирана покана за управлението")
+    if before["agent"]["mode"] != "off" and after["agent"]["mode"] == "off":
+        print("  Агентът ще бъде премахнат. Машината повече няма да се вижда в управлението.")
     if not changes and selected_source == source and not adds_unfree:
         print("  Няма промени в конфигурацията.")
     return changes
@@ -488,6 +500,7 @@ def edit(deployment, revision):
                     if not capabilities[candidate]:
                         raise ConfigError("Избери ревизия с поддръжка на apps.packages от „Обновяване“.")
                 require_vpn_support(candidate, machine["vpn"])
+                require_agent_support(candidate, machine["agent"]["mode"])
                 new_secret = (before["remote_support"]["mode"] != "unattended"
                               and machine["remote_support"]["mode"] == "unattended"
                               and not (deployment / "rustdesk.yaml").exists())
@@ -530,7 +543,8 @@ def edit(deployment, revision):
                                      deployment / "flake.lock", new_secret, new_rdp_secret,
                                      adds_unfree=adds_unfree, new_easytier_secret=new_easytier_secret,
                                      new_tailscale_secret=new_tailscale_secret,
-                                     wireguard_secret=wireguard_secret)
+                                     wireguard_secret=wireguard_secret,
+                                     new_agent=machine["agent"]["mode"] != "off" and not configured(deployment))
                 new_destinations = reused_rdp_destinations(before, machine, rdp_secret_exists)
                 if new_destinations:
                     report.write("\nНови получатели на съществуващата RDP парола:\n")
@@ -578,6 +592,7 @@ def edit(deployment, revision):
         prepare_tailscale_secret(machine, deployment, menus=q)
     if machine["vpn"]["wireguard_public_key"]:
         prepare_wireguard_secret(machine, deployment, menus=q)
+    prepare_agent(machine, deployment, menus=q)
     updated_flake = original_flake
     if selected_source != source:
         start, end = source_line.span(2)
@@ -677,6 +692,7 @@ def apply_system(system, deployment, machine, args, q=None):
             old = inspect("readlink -f /run/current-system", screen)
             if not SYSTEM_PATH.fullmatch(old):
                 raise PreparationError("Невалиден път на активната система.")
+            has_agent = inspect("if test -e /etc/nixagent/source.json; then echo yes; fi", screen) == "yes"
             if q and saved and ssh[-1] != "admin@" + saved and not args.socket:
                 known = deployment / "known_hosts"
                 if known.read_text() != original:
@@ -690,6 +706,17 @@ def apply_system(system, deployment, machine, args, q=None):
                     difference = plain_output(execute(command, capture_output=True, text=True).stdout)
                 else:
                     execute(command)
+        # The agent belongs to the deployment. Losing it is never a side effect,
+        # and the active system may be unknown to this computer.
+        if has_agent and not (Path(system) / "etc/nixagent/source.json").exists():
+            question = "Новата система е без nixagent и машината ще изчезне от управлението. Премахни агента?"
+            if q:
+                q.details = question
+                if q.confirm(question, default=False).ask() is not True:
+                    return None
+            elif input(question + " За потвърждение въведи премахни: ").strip() != "премахни":
+                print("Отказано. Готовият build е запазен.")
+                return None
         report = f"Цел: {actual} ({ssh[-1]})\nАктивна: {old}\nГотова: {system}"
         if q:
             q.section = "Прилагане на машината"
@@ -727,17 +754,23 @@ def apply_system(system, deployment, machine, args, q=None):
                 else:
                     transfer(system, ssh, password)
                     print("Предишна система за възстановяване: " + old, flush=True)
+                # nixagent holds the same lock while it tries a system.
                 command = ('set -eu; test "$(readlink -f /run/current-system)" = ' + quote(old) + '; '
                            'nix-store -qR ' + quote(str(system)) + ' >/dev/null; '
                            'nix-env --profile /nix/var/nix/profiles/system --set ' + quote(str(system)) + '; '
                            + quote(str(system) + "/bin/switch-to-configuration") + " switch")
+                # --close keeps the lock away from processes that the switch leaves running.
+                locked = f"flock -n -E {AGENT_BUSY} --close /run/nixagent-activation.lock sh -c " + quote(command)
                 try:
-                    sudo("sh -c " + quote(command), screen)
+                    sudo(locked, screen)
                     if screen:
                         screen.status("Проверка на активната генерация…\n" + receipt)
                     if inspect("readlink -f /run/current-system", screen) != str(system):
                         raise PreparationError("Активната генерация не съвпада с очакваната.")
                 except (OSError, subprocess.SubprocessError, PreparationError, KeyboardInterrupt) as error:
+                    if getattr(error, "returncode", None) == AGENT_BUSY:
+                        raise PreparationError("nixagent прилага обновяване в момента. Нищо не е променено. "
+                                               "Опитай отново след няколко минути.") from None
                     raise PreparationError(f"Активацията може да е частична. Провери активната система.\n"
                                            f"При нужда избери предишната генерация от boot менюто: {old}\n"
                                            f"{error}") from None

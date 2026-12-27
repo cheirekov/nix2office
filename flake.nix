@@ -16,6 +16,12 @@
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Local until nixagent is published. Replace before this branch is merged.
+    nixagent = {
+      url = "git+file:///home/yc/work/nixagent";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.home-manager.follows = "home-manager";
+    };
   };
 
   outputs =
@@ -97,6 +103,7 @@
             inputs.home-manager.nixosModules.home-manager
             inputs.sops-nix.nixosModules.sops
             (import ./modules/comma.nix inputs.nix-index-database)
+            (import ./modules/agent.nix inputs.nixagent)
             ./modules/office.nix
           ];
         };

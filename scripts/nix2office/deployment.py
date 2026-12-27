@@ -10,6 +10,7 @@ import string
 import subprocess
 from urllib.parse import parse_qs, urlparse
 
+from .agent import ENCRYPTED, PROFILE, check_saved, configured, load_pack, pack_check
 from .config import ConfigError, KEP_PROVIDERS, KIOSK_CLIENTS, dump_machine, kiosk_client_names, load_machine, validate_machine
 from .wireguard import imported_env, matching_env, profile_digest, secret_matches
 
@@ -227,6 +228,27 @@ def prepare_easytier_secret(machine, dest, *, menus=None):
     _write_secret(dest, 'easytier.yaml', {'secret': password})
 
 
+def prepare_agent(machine, dest, *, menus=None):
+    """Import the access files once. Delete both files to register the machine again."""
+    if machine['agent']['mode'] == 'off':
+        return
+    if configured(dest):
+        check_saved(dest)
+        # An earlier attempt may have written the files and failed before adding them.
+        run('git', '-C', str(dest), 'add', PROFILE, ENCRYPTED)
+        return
+    if menus is None and (not os.isatty(0) or not os.isatty(2)):
+        raise PreparationError("Файловете за nixagent липсват. Пуснете #maintain в интерактивен терминал.")
+    label = 'Директория от nixagentctl pack:'
+    path = input(label + ' ') if menus is None else menus.text(label, validate=pack_check).ask()
+    if not path:
+        raise KeyboardInterrupt
+    profile, secret = load_pack(path)
+    _write_secret(dest, ENCRYPTED, secret)
+    _write(dest / PROFILE, json.dumps(profile, indent=2, ensure_ascii=False) + "\n")
+    run('git', '-C', str(dest), 'add', PROFILE)
+
+
 def prepare_tailscale_secret(machine, dest, *, menus=None):
     if not machine['vpn']['tailscale_auth_key'] or (dest/'tailscale.yaml').exists():
         return
@@ -287,8 +309,9 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
     if m["role"] != "thin" and m["apps"]["packages"]:
         from .software import SoftwareCatalog
         (catalog or SoftwareCatalog(source, nixpkgs)).check_packages(m["apps"]["packages"])
-    from .software import require_vpn_support
+    from .software import require_agent_support, require_vpn_support
     require_vpn_support(source, m["vpn"])
+    require_agent_support(source, m["agent"]["mode"])
     for command in (("git",) if update else ("git", "age-keygen", "sops", "mkpasswd")):
         if not shutil.which(command):
             raise PreparationError(f"Missing {command}; use nix run .#configure or nix develop.")
@@ -301,6 +324,7 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
         prepare_easytier_secret(m, dest, menus=menus)
         prepare_tailscale_secret(m, dest, menus=menus)
         prepare_wireguard_secret(m, dest, menus=menus)
+        prepare_agent(m, dest, menus=menus)
         _write(dest / "machine.toml", dump_machine(m))
         _write(flake_path, flake_content)
         return dest
@@ -357,6 +381,7 @@ enrol VPNs or configure Nextcloud accounts.
         prepare_easytier_secret(m, dest, menus=menus)
         prepare_tailscale_secret(m, dest, menus=menus)
         prepare_wireguard_secret(m, dest, menus=menus)
+        prepare_agent(m, dest, menus=menus)
         run("git", "-C", str(dest), "add", ".gitignore", ".sops.yaml", ".nix2office.json", "README.md", "machine.toml", "host.nix", "flake.nix", "secrets.yaml")
     except BaseException:
         # Only this newly created, mode-0700 directory is ever removed on failure.

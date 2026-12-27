@@ -17,6 +17,26 @@ let
       ]
       (builtins.readFile ../examples/machine.toml)
   );
+  agentProfile = builtins.toFile "nixagent.json" (
+    builtins.toJSON {
+      v = 1;
+      name = "pc1";
+      network = {
+        name = "service";
+        address = "10.199.0.2";
+        hub = "10.199.0.1:7443";
+        local = "127.0.0.1:17443";
+        peers = [ "tcp://hub.example.org:11020" ];
+      };
+    }
+  );
+  agentSecrets = builtins.toFile "nixagent.yaml" "sops: {}";
+  # The same evaluation as require_agent_support, which has no lib.
+  agentMode =
+    mode:
+    (f.lib.machineModule (builtins.toFile "agent.toml" "[agent]\nmode = \"${mode}\"\n") {
+      lib = { };
+    }).nix2office.agent.mode;
   cases = {
     firefox = {
       role = "office";
@@ -198,6 +218,11 @@ let
                 vpn.easytierGui = lib.mkForce variant.services;
                 vpn.easytierNetwork = lib.mkForce (lib.optionalString variant.services "office");
                 vpn.easytierSecretFile = lib.mkForce "/run/secrets/easytier";
+                agent = lib.mkIf variant.services {
+                  mode = lib.mkForce "report";
+                  profile = lib.mkForce agentProfile;
+                  sopsFile = lib.mkForce agentSecrets;
+                };
               };
             })
           ];
@@ -345,6 +370,21 @@ let
     assert (builtins.hasAttr "easytier" c.systemd.services) == variant.services;
     assert
       !variant.services || lib.hasInfix "--private-mode true" c.systemd.services.easytier.script;
+    assert (builtins.hasAttr "nixagent" c.systemd.services) == variant.services;
+    # The service network never shares anything with the user's own EasyTier.
+    assert
+      !variant.services
+      || (
+        c.services.nixagent.mode == "report"
+        && lib.hasInfix "--no-tun true --no-listener" c.systemd.services.nixagent-network.script
+        && !(lib.hasInfix "15888" c.systemd.services.nixagent-network.script)
+      );
+    assert lib.all (mode: agentMode mode == mode) [
+      "off"
+      "report"
+      "stage"
+      "apply"
+    ];
     assert builtins.elem 11010 c.networking.firewall.allowedUDPPorts == variant.services;
     assert !(variant.services && !thin) || c.security.polkit.enablePkexecWrapper;
     assert

@@ -52,6 +52,7 @@ DEFAULTS = {
             "wireguard_endpoint": "", "wireguard_allowed_ips": [], "wireguard_keepalive": 0,
             "wireguard_autoconnect": False, "wireguard_preshared_key": False},
     "admin": {"network": "0.0.0.0/0", "ssh_public_key": ""},
+    "agent": {"mode": "off"},
     "hardware": {"cpu": "", "cpu_vendor": "unknown", "cpu_family": 0, "cpu_model": 0, "cpu_max_mhz": 0,
                  "frequency_drivers": [], "frequency_governors": [], "frequency_current_governors": [],
                  "memory_mib": 0, "threads": 0, "boot_mode": "unknown", "initrd_modules": [], "pci_ids": [], "usb_ids": [], "bluetooth_detected": False},
@@ -59,6 +60,12 @@ DEFAULTS = {
 AWS_WORKSPACES_PROFILE = "aws-workspaces"
 # Enabled without a menu item; machine.toml can still hold them for a plain rebuild.
 STANDARD_EXTRAS = (("fonts", "office_fallbacks"), ("fonts", "microsoft_core"), ("devices", "unfree_firmware"))
+AGENT_MODES = {
+    "off": "Изключен",
+    "report": "Само отчет",
+    "stage": "Отчет и сваляне",
+    "apply": "Отчет, сваляне и прилагане",
+}
 BROWSERS = ("firefox-esr", "chromium", "brave", "google-chrome")
 KEP_PROVIDERS = {
     "unspecified": "Ще избера по-късно",
@@ -360,6 +367,8 @@ def validate_machine(raw):
             hint = "192.168.1.0/24 or one IP /32; 0.0.0.0/0 allows every IPv4 source"
             raise ConfigError(f"{field}: expected an explicit IPv4 CIDR, e.g. {hint}.") from None
     validate_public_key(m["admin"]["ssh_public_key"])
+    if m["agent"]["mode"] not in AGENT_MODES:
+        raise ConfigError("agent.mode: избери off, report, stage или apply.")
     for field, value in (("boot_splash", m["boot_splash"]), ("apps.nextcloud", m["apps"]["nextcloud"]), ("apps.artcraft", m["apps"]["artcraft"]),
                          ("sharing.read_only", sharing["read_only"]),
                          *(("vpn." + k, m["vpn"][k]) for k in ("wireguard", "tailscale", "tailscale_auth_key", "zerotier", "easytier", "easytier_gui"))):
@@ -522,6 +531,9 @@ def dump_machine(machine):
             lines.append(f"{key} = {json.dumps(value, ensure_ascii=False)}")
     for section, values in m.items():
         if not isinstance(values, dict):
+            continue
+        # Older pinned revisions reject an unknown section.
+        if section == "agent" and values["mode"] == "off":
             continue
         lines.extend(("", f"[{section}]"))
         arrays_of_tables = {}

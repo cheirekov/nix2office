@@ -136,7 +136,8 @@ class MaintenanceTests(unittest.TestCase):
 
 
 class DashboardDeliveryTests(unittest.TestCase):
-    def simulate(self, *, hostname="office1", active=SYSTEM, reboot=False, receipt="Прехвърлени: 2 store paths"):
+    def simulate(self, *, hostname="office1", active=SYSTEM, reboot=False, receipt="Прехвърлени: 2 store paths",
+                 has_agent=False, busy=False):
         machine = validate_machine({"hostname": "office1", "disk": "/dev/disk/by-id/ata-EXAMPLE"})
         commands = []
 
@@ -146,6 +147,10 @@ class DashboardDeliveryTests(unittest.TestCase):
             output = ""
             if operation.endswith("hostname"):
                 output = hostname
+            elif "/etc/nixagent/source.json" in operation:
+                output = "yes" if has_agent else ""
+            elif busy and "switch-to-configuration" in operation:
+                raise subprocess.CalledProcessError(m.AGENT_BUSY, command)
             elif operation == "readlink -f /run/current-system":
                 output = active if any("switch-to-configuration" in c[-1] for c in commands) else OLD
             return subprocess.CompletedProcess(command, 0, stdout=output)
@@ -194,6 +199,21 @@ class DashboardDeliveryTests(unittest.TestCase):
         self.assertIn("Името на машината не съвпада", result)
         self.assertEqual(known, "192.0.2.10 ssh-ed25519 TEST\n")
         self.assertEqual((len(commands), transfers), (1, 0))
+
+    def test_removing_the_agent_needs_consent(self):
+        result, commands, _, transfers = self.simulate(has_agent=True)
+        self.assertIsNone(result)
+        self.assertEqual(transfers, 0)
+        self.assertFalse(any("sudo" in c[-1] for c in commands))
+        result, _, _, transfers = self.simulate(has_agent=True, reboot=True)
+        self.assertIn("Обновено успешно", result)
+        self.assertEqual(transfers, 1)
+
+    def test_running_agent_update_is_not_reported_as_partial(self):
+        result, commands, _, _ = self.simulate(busy=True)
+        self.assertIn("Нищо не е променено", result)
+        self.assertNotIn("частична", result)
+        self.assertTrue(any("flock -n -E 75 --close" in c[-1] for c in commands))
 
     def test_unverified_activation_never_reboots(self):
         result, commands, _, transfers = self.simulate(active=OLD, reboot=True)

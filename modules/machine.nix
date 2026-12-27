@@ -9,6 +9,7 @@ let
   sharing = m.sharing or { };
   performance = m.performance or { };
   thin_client = m.thin_client or { };
+  agent = m.agent or { };
   allowed = {
     root = [
       "version"
@@ -25,6 +26,7 @@ let
       "sharing"
       "vpn"
       "admin"
+      "agent"
       "hardware"
       "devices"
       "fonts"
@@ -38,6 +40,7 @@ let
       "email"
     ];
     performance = [ "cpu_governor" ];
+    agent = [ "mode" ];
     remote_support = [
       "mode"
       "id_server"
@@ -149,6 +152,7 @@ let
       hardware
       sharing
       performance
+      agent
       ;
   };
 in
@@ -265,6 +269,13 @@ in
       easytierIpv4 = vpn.easytier_ipv4 or "";
       # The encrypted network secret lies beside machine.toml.
       easytierSopsFile = if vpn.easytier or false then dirOf file + "/easytier.yaml" else null;
+    };
+    # The capability check evaluates this without lib. The maintenance menu
+    # writes both files beside machine.toml.
+    agent = {
+      mode = agent.mode or "off";
+      profile = if (agent.mode or "off") != "off" then dirOf file + "/nixagent.json" else null;
+      sopsFile = if (agent.mode or "off") != "off" then dirOf file + "/nixagent.yaml" else null;
     };
     adminNetwork = admin.network or "0.0.0.0/0";
     adminAuthorizedKeys = lib.optional ((admin.ssh_public_key or "") != "") admin.ssh_public_key;

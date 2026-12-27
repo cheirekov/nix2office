@@ -138,6 +138,22 @@ def require_vpn_support(source, vpn):
                           + ". Избери по-нова ревизия от „Обновяване“.")
 
 
+def require_agent_support(source, mode):
+    """Refuse a revision that would build the machine without its agent."""
+    if mode == "off":
+        return
+    if not nix_json(["eval", "--impure", "--json", "--expr", f'''
+      let
+        project = builtins.getFlake {json.dumps(source)};
+        file = builtins.toFile "agent-capability.toml" {json.dumps(f'[agent]{chr(10)}mode = "{mode}"{chr(10)}')};
+        accepted = builtins.tryEval (
+          let module = project.lib.machineModule file {{ lib = {{}}; }}; in module.nix2office.agent.mode or null == "{mode}");
+      in accepted.success && accepted.value
+    ''']):
+        raise ConfigError("Избраната ревизия на Nix2office не познава nixagent и би го премахнала от машината. "
+                          "Избери по-нова ревизия от „Обновяване“ или изключи агента.")
+
+
 class SoftwareCatalog:
     def __init__(self, source, nixpkgs=None, *, unfree=True):
         self.source = source

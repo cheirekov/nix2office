@@ -57,7 +57,7 @@ class EasyTierTests(unittest.TestCase):
                    side_effect=["vpn", "easytier", None, "support", None]) as menu:
             edit_files(machine, q)
         self.assertEqual([row.key for row in menu.call_args_list[0].args[2]],
-                         ["sync", "vpn", "samba", "support"])
+                         ["sync", "vpn", "samba", "support", "agent"])
         self.assertEqual((machine["vpn"]["easytier"], machine["vpn"]["easytier_network"]), (True, "office"))
         self.assertEqual(machine["remote_support"], DEFAULTS["remote_support"])
 
@@ -66,5 +66,5 @@ class EasyTierTests(unittest.TestCase):
         machine["role"] = "thin"
         with patch("nix2office.editors.choose_section", side_effect=["vpn", None, None]) as menu:
             edit_files(machine, FakeQ())
-        self.assertEqual([row.key for row in menu.call_args_list[0].args[2]], ["vpn", "support"])
+        self.assertEqual([row.key for row in menu.call_args_list[0].args[2]], ["vpn", "support", "agent"])
         self.assertNotIn("easytier_gui", [row.key for row in menu.call_args_list[1].args[2]])
