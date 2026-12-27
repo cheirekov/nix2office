@@ -1,25 +1,92 @@
 """Interactive rescue-to-install orchestration. Erasure requires a final typed disk ID."""
+from contextlib import contextmanager, suppress
 import ipaddress
 import json
+import os
 import shlex
 from pathlib import Path
+import socket as sockets
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 
 from .draft import directory, load, save
 from .config import ConfigError, load_machine
 from .deployment import PreparationError, check_destination, pinned_source, prepare
 from .hardware import probe
+from .maintenance import write_standard_extras
 from .revisions import Revision, checked_update, source_sha
 from .system_updates import check_system_update
-from .tui import INSTALL_PROGRESS_PREFIX, TerminalMenus
+from .tui import INSTALL_PROGRESS_PREFIX, TerminalMenus, plain_output
 from .wizard import Cancelled, wizard
+
+ASKPASS = """#!{python} -I
+import socket, sys
+with socket.socket(socket.AF_UNIX) as client:
+    client.connect({path!r})
+    while chunk := client.recv(4096):
+        sys.stdout.buffer.write(chunk)
+"""
 
 
 def run(command, **kwargs):
     return subprocess.run(command, check=True, **kwargs)
+
+
+@contextmanager
+def askpass(private, password):
+    """Give OpenSSH the password over a private socket, never argv, a file or the environment."""
+    path = private / "askpass.sock"
+    helper = private / "askpass"
+    helper.write_text(ASKPASS.format(python=sys.executable, path=str(path)))
+    helper.chmod(0o700)
+    with sockets.socket(sockets.AF_UNIX) as server:
+        server.bind(str(path))
+        server.listen()
+
+        def serve():
+            while True:
+                try:
+                    connection, _ = server.accept()
+                except OSError:
+                    return
+                with connection, suppress(OSError):
+                    connection.sendall((password + "\n").encode())
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        try:
+            yield {**os.environ, "SSH_ASKPASS": str(helper), "SSH_ASKPASS_REQUIRE": "force"}
+        finally:
+            server.shutdown(sockets.SHUT_RDWR)
+            thread.join(timeout=1)
+            path.unlink(missing_ok=True)
+
+
+def log_in(q, base, private):
+    """Ask in our own masked field, then open the shared SSH connection."""
+    log = private / "ssh-login.log"
+    q.section = ""
+    q.details = "Паролата на nixos е показана на екрана на nixos-rescue."
+    for _ in range(3):
+        password = q.password("Парола на nixos в rescue:",
+                              validate=lambda value: bool(value) or "Въведи паролата.").ask()
+        if password is None:
+            raise Cancelled
+        with q.operation("Вход в rescue"), askpass(private, password) as environment, log.open("w") as errors:
+            result = subprocess.run(base + ["-o", "NumberOfPasswordPrompts=1", "-fN", "rescue"],
+                                    env=environment, stdin=subprocess.DEVNULL, stderr=errors)
+        q.details = ""
+        if result.returncode == 0:
+            return
+        reason = plain_output(log.read_text(errors="replace")).strip()
+        # A helper which cannot start also ends in "Permission denied".
+        if "Permission denied" not in reason or "ssh_askpass" in reason:
+            raise PreparationError("SSH връзката с rescue не се осъществи: " + reason[-500:])
+        q.details = "Паролата не е приета. Провери я на екрана на nixos-rescue и опитай отново."
+    raise PreparationError("Rescue отхвърли паролата три пъти.")
 
 
 def check_rescue(ssh):
@@ -120,7 +187,8 @@ def install(args):
         fp = subprocess.check_output(["ssh-keygen", "-lf", str(known)], text=True).strip()
         q.details = ("На rescue конзолата: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\n"
                      "Получен през мрежата ключ: " + fp)
-        if not ask(q.confirm("Отпечатъкът съвпада ли с този на конзолата?", default=False)):
+        # Wait for Enter here, so it cannot fall through into the password field.
+        if not ask(q.confirm("Отпечатъкът съвпада ли с този на конзолата?", default=False, auto_enter=False)):
             raise Cancelled
         q.details = ""
         socket = private / "ssh.sock"
@@ -146,8 +214,7 @@ def install(args):
         format_marker = private / "format-started"
         command = None
         try:
-            with q.operation("Вход в rescue · въведи SSH паролата при поискване"):
-                run(base + ["-fN", "rescue"])
+            log_in(q, base, private)
             ssh = base + ["-o", "BatchMode=yes", "rescue"]
             check_rescue(ssh)
             if not (args.resume or args.prepared):
@@ -164,6 +231,10 @@ def install(args):
                 run(["git", "-C", str(dest), "add", "--", "hardware.json"])
             machine = load_machine(dest / "machine.toml")
             hostname, disk = machine["hostname"], machine["disk"]
+            # A saved deployment may predate the standard extras; the file is valid here.
+            extras_note = ""
+            if (args.resume or args.prepared) and write_standard_extras(dest):
+                extras_note = "В deployment-а са включени стандартните шрифтове, unfree firmware и unfree пакетите."
             # Git flakes include tracked deployment files, never the ignored age keys.
             command = [sys.executable, str(Path(__file__).resolve().parents[1] / "install-built.py"),
                        "--target", f"nixos@{host}", "--socket", str(socket), "--disk", disk,
@@ -176,6 +247,7 @@ def install(args):
                             f"{dest}#nixosConfigurations.{hostname}.config.system.build.diskoScript"])
                 screen.status("Проверка на целевия диск…")
                 screen.run(command)
+            q.details = "\n".join(filter(None, (extras_note, q.details)))
             if not ask(q.confirm("Build и проверките приключиха. Да започна инсталация?", default=False)):
                 q.result("Готов локален build", f"Готов build в {dest}.\n\n"
                          + recovery_command(host, dest, resume=args.resume))

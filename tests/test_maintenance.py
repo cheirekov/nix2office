@@ -7,13 +7,13 @@ import sys
 import tempfile
 import tomllib
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from nix2office import maintenance as m
 from nix2office.config import ConfigError,validate_machine
-from nix2office.deployment import _flake
+from nix2office.deployment import UNFREE_MODULE, _flake, allow_unfree
 from nix2office import upstream
 from nix2office.system_updates import SystemPin
 
@@ -36,6 +36,16 @@ extra = ["vlc", "remmina"]
 
 [vpn]
 wireguard = false
+"""
+# The same deployment before the standard extras were written to every machine.toml.
+WITHOUT_EXTRAS = MACHINE
+MACHINE += """
+[fonts]
+office_fallbacks = true
+microsoft_core = true
+
+[devices]
+unfree_firmware = true
 """
 
 class MaintenanceTests(unittest.TestCase):
@@ -243,13 +253,19 @@ class EditTests(unittest.TestCase):
         self.prompts = []
         self.reports = []
         self.output = io.StringIO()
+        check = patch.object(m.SoftwareCatalog, "uncached_packages")
+        self.build_check = check.start()
+        self.addCleanup(check.stop)
 
     def edit(self, sections, answers, *, packages=True, select=None, revision=None, rustdesk=None,
-             app_fields=("catalog", None), checked=None, apply=False, helper=HELPER, previous=(), system=None):
+             app_fields=("catalog", None), checked=None, apply=False, helper=HELPER, previous=(), system=None,
+             published=True, uncached=()):
         args = ["maintain", "--edit", "--deployment", str(self.deployment)]
         if revision:
             args += ["--revision", revision]
         responses = iter(answers)
+        self.build_check.side_effect = uncached if isinstance(uncached, Exception) else None
+        self.build_check.return_value = [] if isinstance(uncached, Exception) else list(uncached)
 
         def prompt(label, **kwargs):
             if label == "Следващо действие:":
@@ -284,9 +300,11 @@ class EditTests(unittest.TestCase):
             patch.object(m, "revision_report", return_value="example versions"),
             patch.object(m, "check_system_update", return_value=(None, system, "nixos-26.11")),
             patch.object(m.Revision, "label", "2026-12-20 (bbbbbbbbbbbb)"),
+            patch.object(m.Revision, "metadata", new_callable=PropertyMock, return_value={},
+                         side_effect=None if published else ConfigError("unavailable")),
             patch.object(m, "supports_packages", side_effect=lambda pin: pin != PIN or packages) as self.capability,
             patch.object(m, "choose_software", side_effect=program_selection) as self.software,
-            patch.object(m, "choose_remote_support", side_effect=rustdesk),
+            patch("nix2office.remote_support.choose", side_effect=rustdesk),
             patch.object(m.SoftwareCatalog, "check_packages", return_value={"mousepad": "0.6"}) as self.package_check,
             patch.object(m, "prepare_rustdesk_secret") as self.prepare_secret,
             patch.object(m, "run") as self.build,
@@ -316,6 +334,32 @@ class EditTests(unittest.TestCase):
         self.assertIn('apps.packages: [] → ["mousepad"]', self.reports[0])
         self.assertTrue(self.reports[0].splitlines()[1].startswith("+ Добавяне: mousepad "))
         self.assertNotIn("Nix2office pin:", self.reports[0])
+        self.build.assert_called_once()
+
+    def test_package_without_ready_build_can_be_kept_removed_or_left_for_later(self):
+        sections = ["programs", "review"]
+        self.assertEqual(self.edit(sections + [None], ["back"], select=["mousepad"],
+                                   uncached=["mousepad"]), 130)
+        self.build.assert_not_called()
+        label, options = self.prompts[-1]
+        self.assertEqual((label, options["default"]), ("Пакети без готов build:", "back"))
+        self.assertEqual(self.machine.read_text(encoding="utf-8"), MACHINE)
+
+        self.reports.clear()
+        self.assertEqual(self.edit(sections, ["remove", True], select=["mousepad"],
+                                   uncached=["mousepad"]), 0)
+        self.assertEqual(self.machine.read_text(encoding="utf-8"), MACHINE)
+        self.assertNotIn("+ Добавяне: mousepad", self.reports[-1])
+
+        self.assertEqual(self.edit(sections, ["build", True], select=["mousepad"],
+                                   uncached=["mousepad"]), 0)
+        self.assertIn('packages = ["mousepad"]', self.machine.read_text(encoding="utf-8"))
+        self.assertIn("Няма готов build за: mousepad.", self.reports[-1])
+
+    def test_unavailable_build_check_is_noted_and_review_continues(self):
+        self.assertEqual(self.edit(["programs", "review"], [True], select=["mousepad"],
+                                   uncached=ConfigError("Проверката за готови build-ове не успя.")), 0)
+        self.assertIn("Продължавам без нея.", self.reports[-1])
         self.build.assert_called_once()
 
     def test_legacy_pin_migration_is_optional(self):
@@ -453,10 +497,9 @@ class EditTests(unittest.TestCase):
         self.assertIn(PIN, self.flake.read_text())
 
     def test_revision_and_fonts_diff(self):
-        self.assertEqual(self.edit(["programs", "review"], [True, True], revision="c" * 40,
-                                   app_fields=("microsoft_core", None)), 0)
         settings = tomllib.loads(MACHINE)
-        settings["fonts"] = {"microsoft_core": True}
+        self.machine.write_text(MACHINE.replace("microsoft_core = true", "microsoft_core = false"), encoding="utf-8")
+        self.assertEqual(self.edit(["review"], [True], revision="c" * 40), 0)
         self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)
         self.assertEqual(self.flake.read_text(), "# local flake comment\n" + _flake(EXPLICIT))
         self.assertEqual((self.deployment / "secrets.yaml").read_text(), "TEST_ONLY")
@@ -466,11 +509,55 @@ class EditTests(unittest.TestCase):
 
     def test_cancelled_field_does_not_change_other_settings(self):
         self.assertEqual(self.edit(["programs", "comma", "review"], [None, True, True],
-                                   app_fields=("office_fallbacks", None)), 0)
+                                   app_fields=("browser", None)), 0)
         settings = tomllib.loads(MACHINE)
         settings["tools"] = {"comma": True}
         self.assertEqual(tomllib.loads(self.machine.read_text(encoding="utf-8")), settings)
         self.assertNotIn("fonts.", self.reports[0])
+
+    def test_absent_standard_extras_are_written_for_an_older_pin(self):
+        self.machine.write_text(WITHOUT_EXTRAS, encoding="utf-8")
+        self.assertEqual(self.edit(["review"], [True]), 0)
+        settings = tomllib.loads(self.machine.read_text(encoding="utf-8"))
+        self.assertEqual(settings["fonts"], {"microsoft_core": True})
+        self.assertEqual(settings["devices"], {"unfree_firmware": True})
+        self.assertIn("fonts.microsoft_core: false → true", self.reports[0])
+        self.assertIn("devices.unfree_firmware: false → true", self.reports[0])
+
+    def test_saved_deployment_gets_standard_extras_once(self):
+        self.machine.write_text(WITHOUT_EXTRAS + "\n[devices]\nunfree_firmware = false # keep comment\n", encoding="utf-8")
+        self.assertTrue(m.write_standard_extras(self.deployment))
+        text = self.machine.read_text(encoding="utf-8")
+        self.assertIn("unfree_firmware = true  # keep comment", text)
+        self.assertTrue(all(tomllib.loads(text)["fonts"].values()))
+        self.assertFalse(m.write_standard_extras(self.deployment))
+
+    def test_older_deployment_flake_allows_unfree_once(self):
+        current = "# local flake comment\n" + _flake(PIN)
+        older = current.replace(f"          {UNFREE_MODULE}\n", "")
+        self.assertNotIn("allowUnfree", older)
+        self.flake.write_text(older)
+        self.assertEqual(self.edit(["programs", "review"], [True], select=["mousepad"]), 0)
+        self.assertEqual(self.flake.read_text(), current)
+        self.assertIn("flake.nix: разрешаване на unfree пакетите", self.reports[0])
+        self.assertFalse(m.write_standard_extras(self.deployment))
+        self.flake.write_text(older)
+        self.assertTrue(m.write_standard_extras(self.deployment))
+        self.assertEqual(self.flake.read_text(), current)
+
+    def test_hand_written_unfree_setting_is_left_alone(self):
+        disabled = _flake(PIN).replace("allowUnfree = true", "allowUnfree = false")
+        self.assertIsNone(allow_unfree(disabled))
+        self.assertIsNone(allow_unfree("{ outputs = _: { }; }\n"))
+
+    def test_unpublished_helper_revision_is_not_offered(self):
+        for published in (True, False):
+            with self.subTest(published=published):
+                self.prompts.clear()
+                self.assertEqual(self.edit(["update", "review"], ["keep", True], published=published), 0)
+                label, options = next(item for item in self.prompts if item[0] == "Ревизия за следващия build:")
+                offered = [value["value"] for _, value in options["choices"]]
+                self.assertEqual(HELPER in offered, published)
 
     def test_rustdesk_secret_is_reviewed_before_preparation(self):
         def enable(draft, q, ask):
@@ -479,7 +566,8 @@ class EditTests(unittest.TestCase):
                 public_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
             )
 
-        self.assertEqual(self.edit(["rustdesk", "review", None], [False], rustdesk=enable), 130)
+        self.assertEqual(self.edit(["files", "review", None], [False], rustdesk=enable,
+                                   app_fields=("support", None)), 130)
         self.assertIn("rustdesk.yaml: създаване", self.reports[0])
         self.assertIn('remote_support.mode: "off" → "unattended"', self.reports[0])
         self.prepare_secret.assert_not_called()

@@ -14,19 +14,25 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
 import tomllib
 
-from .config import ConfigError, load_machine, toml_value, validate_machine
-from .deployment import (
-    PreparationError, _write, check_destination, pinned_source, prepare,
-    prepare_rdp_secret, prepare_rustdesk_secret, summary,
+from .config import (
+    OPTIONAL_VPN_KEYS, ConfigError, as_recorded, enable_standard_extras, load_machine, missing_standard_extras,
+    toml_value, validate_machine,
 )
-from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
-from .remote_support import choose as choose_remote_support
+from .deployment import (
+    PreparationError, _write, allow_unfree, check_destination, pinned_source, prepare,
+    prepare_easytier_secret, prepare_rdp_secret, prepare_rustdesk_secret,
+    prepare_tailscale_secret, prepare_wireguard_secret, summary,
+    wireguard_secret_action,
+)
+from .editors import edit_applications, edit_desktop, edit_files, edit_hardware, files_summary
 from .revisions import Revision, UpdateCheck, checked_update, pick_explicit_revision, revision_report, source_sha
-from .software import SoftwareCatalog, choose_software, package_delta, show_package_changes, supports_packages
+from .software import (SoftwareCatalog, choose_software, missing_builds, package_delta, require_vpn_support,
+                       show_package_changes, supports_packages)
 from .ssh_keys import agent_keys, fingerprint
 from .thin_client import edit_connections
 from .tui import Section, TerminalMenus, choose_section, copy_with_progress, dashboard_session, plain_output, transfer_size
-from .upstream import check_updates, require_upstream_pins, selected_packages
+from .upstream import check_updates, require_upstream_pins, required_upstream, selected_packages
+from .wireguard import pending_imports, restore_imports
 from .system_updates import check_system_update, pin_system, system_pin
 
 
@@ -40,7 +46,11 @@ EDITABLE = {
     "devices": ("bluetooth", "unfree_firmware"),
     "performance": ("cpu_governor",),
     "sharing": ("mode", "workgroup", "folder", "network", "read_only"),
-    "vpn": ("wireguard", "tailscale", "zerotier", "zerotier_networks"),
+    "vpn": ("wireguard", "tailscale", "tailscale_auth_key", "zerotier", "zerotier_networks",
+            "easytier", "easytier_gui", "easytier_network", "easytier_peers", "easytier_ipv4",
+            "wireguard_addresses", "wireguard_dns", "wireguard_mtu", "wireguard_public_key",
+            "wireguard_endpoint", "wireguard_allowed_ips", "wireguard_keepalive", "wireguard_autoconnect",
+            "wireguard_preshared_key"),
     "thin_client": ("profiles", "portals", "credentials", "redirect", "kep_provider", "usb_storage",
                     "allow_other_account", "allow_personal_connections", "fullscreen",
                     "unicode_keyboard", "gfx", "startup", "startup_profile",
@@ -138,6 +148,10 @@ def render_machine(original, changes):
         if section == "apps" and fields.get("packages") == []:
             # An absent empty setting also works with pre-catalog adapters.
             del table["packages"]
+        if section == "vpn":
+            for key, value in fields.items():
+                if key in OPTIONAL_VPN_KEYS and not value:
+                    del table[key]
         pattern = rf"^\[{section}\][ \t]*(?:\#[^\n]*)?\n(.*?)(?=^\[|\Z)"
         match = re.search(pattern, updated, flags=re.M | re.S)
         if match is None:
@@ -165,7 +179,25 @@ def render_machine(original, changes):
     return "".join(f"{key} = {toml_value(value)}\n" for key, value in raw.items())
 
 
-def review(before, after, source, selected_source, catalog, lock_path, new_rustdesk_secret, new_rdp_secret=False):
+def write_standard_extras(deployment):
+    """Turn on the standard extras of a saved deployment. Return whether it changed."""
+    flake_path = deployment / "flake.nix"
+    flake = flake_path.read_text(encoding="utf-8") if flake_path.is_file() else ""
+    allowed = allow_unfree(flake)
+    flake_changed = allowed not in (None, flake)
+    if flake_changed:
+        _write(flake_path, allowed)
+    path = deployment / "machine.toml"
+    original = path.read_text(encoding="utf-8")
+    changes = missing_standard_extras(tomllib.loads(original))
+    if changes:
+        _write(path, render_machine(original, changes))
+    return bool(changes) or flake_changed
+
+
+def review(before, after, source, selected_source, catalog, lock_path, new_rustdesk_secret, new_rdp_secret=False, *,
+           adds_unfree=False, new_easytier_secret=False, new_tailscale_secret=False,
+           wireguard_secret=""):
     changes = {}
     if after["role"] != "thin":
         print("Приложения за добавяне, премахване и обновяване")
@@ -191,11 +223,19 @@ def review(before, after, source, selected_source, catalog, lock_path, new_rustd
         print(f'  boot_splash: {toml_value(before["boot_splash"])} → {toml_value(after["boot_splash"])}')
     if selected_source != source:
         print(f"  Nix2office pin: {source} → {selected_source}")
+    if adds_unfree:
+        print("  flake.nix: разрешаване на unfree пакетите (nixpkgs.config.allowUnfree = true)")
     if new_rustdesk_secret:
         print("  rustdesk.yaml: създаване на криптирана RustDesk парола")
     if new_rdp_secret:
         print("  rdp.yaml: създаване на криптирана RDP парола")
-    if not changes and selected_source == source:
+    if new_easytier_secret:
+        print("  easytier.yaml: създаване на криптирана тайна на EasyTier мрежата")
+    if new_tailscale_secret:
+        print("  tailscale.yaml: създаване на криптиран Tailscale auth key")
+    if wireguard_secret:
+        print(f"  wireguard.yaml: {wireguard_secret} на криптираните WireGuard ключове")
+    if not changes and selected_source == source and not adds_unfree:
         print("  Няма промени в конфигурацията.")
     return changes
 
@@ -223,18 +263,29 @@ def edit(deployment, revision):
         return result
 
     def helper_source():
-        return pinned_source(Path.cwd(), os.environ.get("NIX2OFFICE_SOURCE"))
+        source = pinned_source(Path.cwd(), os.environ.get("NIX2OFFICE_SOURCE"))
+        # A local checkout reports its commit even before it is pushed.
+        try:
+            Revision(source).metadata
+        except ConfigError:
+            raise PreparationError("Ревизията на стартирания помощник не може да се изтегли.") from None
+        return source
 
     machine_path = deployment / "machine.toml"
     flake_path = deployment / "flake.nix"
     original_machine = machine_path.read_text(encoding="utf-8")
     try:
-        before = validate_machine(tomllib.loads(original_machine))
+        raw_machine = tomllib.loads(original_machine)
     except tomllib.TOMLDecodeError:
         raise ConfigError("Cannot read machine.toml (TOMLDecodeError); check its syntax.") from None
+    before = as_recorded(validate_machine(raw_machine), raw_machine)
     machine = deepcopy(before)
     original_flake = flake_path.read_text(encoding="utf-8")
+    extras_enabled = enable_standard_extras(machine)
     original_system = selected_system = system_pin(original_flake)
+    allowed_flake = allow_unfree(original_flake)
+    unfree = allowed_flake is not None
+    adds_unfree = unfree and allowed_flake != original_flake
     source_lines = list(SOURCE_LINE.finditer(original_flake))
     if len(source_lines) != 1:
         raise PreparationError("Не може да се разпознае pin-ът inputs.nix2office.url в deployment flake.")
@@ -253,6 +304,10 @@ def edit(deployment, revision):
     capabilities = {}
     default = "overview"
     status = "За nixpkgs и Craft отвори „Обновяване“."
+    if extras_enabled:
+        status = "Шрифтовете и unfree firmware вече са стандартни и ще бъдат включени. F10 · преглед."
+    elif adds_unfree:
+        status = "Unfree пакетите ще бъдат разрешени в този deployment. F10 · преглед."
 
     while True:
         pin_label = "Текуща ревизия на deployment-а"
@@ -273,12 +328,10 @@ def edit(deployment, revision):
             Section("desktop", "Работна среда", f'US + BG · {machine["keyboard"]["bulgarian"]}'),
             Section("programs", "Приложения", f'{machine["apps"]["browser"]} · {machine["apps"]["office"]}'
                     + (f'\nДопълнителни · {", ".join(selected_apps)}' if selected_apps else "")),
-            Section("files", "Файлове и мрежа" if machine["role"] != "thin" else "Мрежа",
-                    "Синхронизация, споделяне и VPN" if machine["role"] != "thin" else "VPN"),
+            Section("files", "Мрежа и свързаност", files_summary(machine)),
             *([Section("connections", "Отдалечени връзки",
                        f'RDP профили · {len(machine["thin_client"]["profiles"])}')]
               if machine["role"] != "office" else []),
-            Section("rustdesk", "Отдалечена поддръжка", f'RustDesk · {machine["remote_support"]["mode"]}'),
             Section("hardware", "Хардуер и оптимизации", "Записани хардуерни данни, firmware и CPU режим."),
             *([Section("comma", "Временни приложения",
                        "Comma · включено" if machine["tools"]["comma"] else "Comma · изключено")]
@@ -297,6 +350,7 @@ def edit(deployment, revision):
         q.section = next(entry.label for entry in entries if entry.key == section)
         q.details = ""
         draft = deepcopy(machine)
+        imports = pending_imports()
         candidate = selected_source
         candidate_system = selected_system
         def catalog_editor():
@@ -316,7 +370,7 @@ def edit(deployment, revision):
                                 candidate = target
                         else:
                             status = "Ревизията на помощника не поддържа apps.packages."
-                catalog = SoftwareCatalog(candidate, candidate_system) if capabilities[candidate] else None
+                catalog = SoftwareCatalog(candidate, candidate_system, unfree=unfree) if capabilities[candidate] else None
                 choose_software(draft, q, catalog)
             finally:
                 q.details = ""
@@ -344,8 +398,6 @@ def edit(deployment, revision):
                 edit_hardware(draft, q)
             elif section == "connections":
                 edit_connections(draft, q)
-            elif section == "rustdesk":
-                choose_remote_support(draft, q, ask)
             elif section == "comma":
                 draft["tools"]["comma"] = ask(q.confirm("Comma с готов малък индекс?", default=draft["tools"]["comma"]))
             elif section == "update":
@@ -429,25 +481,56 @@ def edit(deployment, revision):
                     elif selection != "keep":
                         candidate = selection
             elif section == "review":
-                require_upstream_pins(candidate, machine["apps"]["upstream_pins"])
+                require_upstream_pins(candidate, required_upstream(machine))
                 if machine["role"] != "thin" and machine["apps"]["packages"]:
                     if candidate not in capabilities:
                         capabilities[candidate] = supports_packages(candidate)
                     if not capabilities[candidate]:
                         raise ConfigError("Избери ревизия с поддръжка на apps.packages от „Обновяване“.")
+                require_vpn_support(candidate, machine["vpn"])
                 new_secret = (before["remote_support"]["mode"] != "unattended"
                               and machine["remote_support"]["mode"] == "unattended"
                               and not (deployment / "rustdesk.yaml").exists())
                 uses_rdp_secret = machine["role"] != "office" and machine["thin_client"]["credentials"] == "sops"
                 rdp_secret_exists = (deployment / "rdp.yaml").is_file()
                 new_rdp_secret = uses_rdp_secret and not rdp_secret_exists
+                new_easytier_secret = machine["vpn"]["easytier"] and not (deployment / "easytier.yaml").exists()
+                new_tailscale_secret = (machine["vpn"]["tailscale_auth_key"]
+                                        and not (deployment / "tailscale.yaml").exists())
+                wireguard_secret = wireguard_secret_action(machine["vpn"], deployment)
                 if (uses_rdp_secret and (new_rdp_secret or before["thin_client"]["credentials"] != "sops")
                         and 'sops.secrets.rdp-password' not in original_flake):
                     raise ConfigError("Този deployment flake няма RDP интеграция със SOPS. Запази интерактивен вход.")
+                catalog = SoftwareCatalog(candidate, candidate_system, unfree=unfree)
+                build_note = ""
+                if machine["role"] != "thin" and machine["apps"]["packages"]:
+                    with q.operation("Проверка за готови build-ове"):
+                        missing, build_note = missing_builds(catalog, machine["apps"]["packages"])
+                    if missing:
+                        q.details = build_note
+                        action = ask(q.select("Пакети без готов build:", choices=[
+                            q.Choice("Назад", value="back"),
+                            q.Choice("Премахни от избора", value="remove"),
+                            q.Choice("Изгради локално", value="build"),
+                        ], default="back"))
+                        if action == "back":
+                            status = "Build-ът не е стартиран. Изборът не е променен."
+                            continue
+                        if action == "remove":
+                            draft["apps"]["packages"] = [attr for attr in draft["apps"]["packages"]
+                                                         if attr not in missing]
+                            # The removal stays in the dashboard even if the build is declined.
+                            machine = validate_machine(draft)
+                            build_note = ""
                 report = StringIO()
                 with redirect_stdout(report):
-                    changes = review(before, machine, source, candidate, SoftwareCatalog(candidate, candidate_system),
-                                     deployment / "flake.lock", new_secret, new_rdp_secret)
+                    if build_note:
+                        print(build_note + "\n")
+                    changes = review(before, machine, source, candidate, catalog,
+                                     deployment / "flake.lock", new_secret, new_rdp_secret,
+                                     adds_unfree=adds_unfree, new_easytier_secret=new_easytier_secret,
+                                     new_tailscale_secret=new_tailscale_secret,
+                                     wireguard_secret=wireguard_secret)
                 new_destinations = reused_rdp_destinations(before, machine, rdp_secret_exists)
                 if new_destinations:
                     report.write("\nНови получатели на съществуващата RDP парола:\n")
@@ -468,8 +551,10 @@ def edit(deployment, revision):
             selected_source = candidate
             selected_system = candidate_system
         except KeyboardInterrupt:
+            restore_imports(imports)
             status = "Отказано. Избери раздел."
         except (ConfigError, PreparationError) as error:
+            restore_imports(imports)
             status = str(error)
 
     check_destination(deployment, update=True)
@@ -487,12 +572,20 @@ def edit(deployment, revision):
         prepare_rustdesk_secret(machine, deployment, menus=q)
     if new_rdp_secret:
         prepare_rdp_secret(machine, deployment, menus=q)
+    if new_easytier_secret:
+        prepare_easytier_secret(machine, deployment, menus=q)
+    if new_tailscale_secret:
+        prepare_tailscale_secret(machine, deployment, menus=q)
+    if machine["vpn"]["wireguard_public_key"]:
+        prepare_wireguard_secret(machine, deployment, menus=q)
     updated_flake = original_flake
     if selected_source != source:
         start, end = source_line.span(2)
         updated_flake = original_flake[:start] + json.dumps(selected_source) + original_flake[end:]
     if selected_system and selected_system != original_system:
         updated_flake = pin_system(updated_flake, selected_system)
+    if adds_unfree:
+        updated_flake = allow_unfree(updated_flake)
     if updated_flake != original_flake:
         _write(flake_path, updated_flake)
     if updated_machine != original_machine:
@@ -709,6 +802,8 @@ def main():
             packages = machine['apps']['packages']
             if machine['role'] != 'thin':
                 show_package_changes(catalog, d/'flake.lock', packages, packages)
+                if note := missing_builds(catalog, packages)[1]:
+                    print(note)
             prepare(machine, d, source, update=True, catalog=catalog, nixpkgs=nixpkgs)
             summary(machine)
         result = d / "result-maintenance"

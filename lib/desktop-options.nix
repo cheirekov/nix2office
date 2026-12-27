@@ -108,10 +108,80 @@ in
       default = true;
       description = "Offer WireGuard tools; connection profiles are imported into NetworkManager.";
     };
+    wireguardAddresses = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Addresses of the wg-office interface with prefix.";
+    };
+    wireguardDns = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "DNS servers and search domains of the profile.";
+    };
+    wireguardMtu = mkOption {
+      type = types.ints.unsigned;
+      default = 0;
+      description = "MTU; 0 keeps the automatic value.";
+    };
+    wireguardPublicKey = mkOption {
+      type = types.str;
+      default = "";
+      description = "Public key of the single peer; empty declares no profile.";
+    };
+    wireguardEndpoint = mkOption {
+      type = types.str;
+      default = "";
+      description = "Peer endpoint as host:port.";
+    };
+    wireguardAllowedIps = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Networks routed to the peer.";
+    };
+    wireguardKeepalive = mkOption {
+      type = types.ints.unsigned;
+      default = 0;
+      description = "Persistent keepalive in seconds; 0 disables it.";
+    };
+    wireguardAutoconnect = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Connect without the user's action.";
+    };
+    wireguardPresharedKey = mkOption {
+      type = types.bool;
+      default = false;
+      description = "The environment file also holds WG_PRESHARED_KEY.";
+    };
+    wireguardSopsFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      description = "SOPS file holding the WireGuard key environment under the key env.";
+    };
+    wireguardEnvironmentFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Runtime path of the WireGuard key environment file.";
+    };
     tailscale = mkOption {
       type = types.bool;
       default = false;
       description = "Enable Tailscale and its Trayscale desktop interface; sign-in remains interactive.";
+    };
+    tailscaleAuthKey = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Join with an auth key on first start instead of the interactive sign-in.";
+    };
+    tailscaleSopsFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      description = "SOPS file holding the Tailscale auth key under the key auth-key.";
+    };
+    tailscaleAuthKeyFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Runtime path of the Tailscale auth key.";
     };
     zerotier = mkOption {
       type = types.bool;
@@ -122,6 +192,41 @@ in
       type = types.listOf (types.strMatching "[0-9a-fA-F]{16}");
       default = [ ];
       description = "Public ZeroTier network IDs. Removing one does not automatically leave it.";
+    };
+    easytier = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Run EasyTier as a system service in the configured network.";
+    };
+    easytierGui = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Install the official EasyTier GUI. It asks for an administrator password on start.";
+    };
+    easytierNetwork = mkOption {
+      type = types.str;
+      default = "";
+      description = "EasyTier network name used by the service.";
+    };
+    easytierPeers = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Peers the service connects to, e.g. tcp://vpn.example.com:11010.";
+    };
+    easytierIpv4 = mkOption {
+      type = types.str;
+      default = "";
+      description = "Static IPv4 CIDR in the EasyTier network; empty uses DHCP.";
+    };
+    easytierSopsFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      description = "SOPS file holding the network secret under the key secret.";
+    };
+    easytierSecretFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Runtime path of the EasyTier network secret.";
     };
   };
 }

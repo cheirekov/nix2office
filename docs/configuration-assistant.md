@@ -100,8 +100,9 @@ account is configured from this address.
 | Keyboard | `phonetic` or `bds`, alongside US English; language indicator and Alt+Shift, including a login layout selector |
 | Splash | On/off; spinner with detected early graphics driver where supported |
 
-Google Chrome is proprietary: choosing it allows that package's unfree license;
-the project does not enable every unfree package. Browser RAM usage depends on
+Google Chrome is proprietary. The system allows unfree packages
+(`nixpkgs.config.allowUnfree`), while broken and insecure packages stay blocked.
+Browser RAM usage depends on
 workload; the assistant makes no unsupported ranking of browser alternatives.
 
 ## Sharing and VPNs
@@ -131,6 +132,8 @@ The VPN menu selects installed clients/services, not credentials:
   can operate the local client. Sign in through Trayscale after installation.
   Trayscale is a separate tray app, not a NetworkManager plugin. No exit-node or
   subnet-router role is enabled by this template.
+- **EasyTier:** a system service, the official GUI, or both. See the
+  [Bulgarian EasyTier guide](easytier-bg.md).
 - **ZeroTier:** its daemon, optional public network IDs in TOML, and admin CLI
   management (`sudo zerotier-cli join NETWORK_ID`). The network controller may
   require approval. There is no bundled NetworkManager plugin or ZeroTier GUI.
@@ -238,8 +241,10 @@ User logins accept internal dots, for example `yordan.cheyrekov`. VPN checkboxes
 can all be cleared; clients can be added by editing TOML and rebuilding later.
 
 `[devices].bluetooth` enables BlueZ/Blueman; detected Bluetooth sets the wizard's
-initial recommendation. `unfree_firmware` is an explicit opt-in to the additional
-NixOS firmware set. Redistributable firmware is always included. PCI class/vendor/device
+initial recommendation. `unfree_firmware` (the additional NixOS firmware set) and
+both `[fonts]` entries default to `true` and have no menu item. `#maintain` switches
+them on for older deployments and shows that in the review.
+Redistributable firmware is always included. PCI class/vendor/device
 IDs, bound drivers and USB IDs are collected without extra tooling. Unbound network,
 graphics or audio controllers are reported for review. NVIDIA is flagged for PCI-ID/driver
 branch/PRIME review, with no automatic proprietary driver selection.

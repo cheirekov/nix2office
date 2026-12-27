@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from nix2office.config import ConfigError, DEFAULTS, dump_machine, validate_machine
-from nix2office.software import SoftwareCatalog, choose_software, locked_nixpkgs, show_package_changes
+from nix2office.software import (SoftwareCatalog, choose_software, locked_nixpkgs, missing_builds,
+                                 show_package_changes)
 from tests.test_wizard_recovery import FakeQ
 
 
@@ -49,6 +50,7 @@ class SoftwareTests(unittest.TestCase):
     def test_search_redirects_alias_of_managed_package(self):
         catalog = SoftwareCatalog("example")
         catalog.nixpkgs = NEW_REF
+        catalog.unfree = True
         rows = [{"attr": "test-firefox-alias", "name": "firefox", "version": "1", "description": "Browser"}]
         with patch("nix2office.software.evaluate", return_value=rows):
             self.assertEqual(catalog.search("test-firefox-alias")[0][2], "managed")
@@ -57,6 +59,7 @@ class SoftwareTests(unittest.TestCase):
 
     def test_shared_menu_adds_and_removes_search_result(self):
         catalog = SoftwareCatalog("example")
+        catalog.unfree = True
         machine = copy.deepcopy(DEFAULTS)
         machine["role"] = "hybrid"
         machine["apps"]["extra"] = ["vlc"]
@@ -83,6 +86,7 @@ class SoftwareTests(unittest.TestCase):
 
     def test_wine_is_visible_and_can_be_kept_when_leaving_catalog(self):
         catalog = SoftwareCatalog("example")
+        catalog.unfree = True
         machine = copy.deepcopy(DEFAULTS)
         q = FakeQ()
         q.details = ""
@@ -98,6 +102,49 @@ class SoftwareTests(unittest.TestCase):
         self.assertIn("+ wine", navigate.call_args.args[2][0].detail)
         self.assertEqual(machine["apps"]["packages"], ["wine"])
 
+    def test_only_packages_listed_for_local_build_are_reported(self):
+        drvs = ["/nix/store/a-cline.drv", "/nix/store/b-mousepad.drv"]
+        fetched = "these 2 paths will be fetched (1.0 MiB download):\n  /nix/store/b-mousepad.drv\n"
+        cases = (
+            ("this derivation will be built:\n  /nix/store/a-cline.drv\n" + fetched, ["cline"]),
+            ("these 2 derivations will be built:\n  /nix/store/c-node_modules.drv\n"
+             "  /nix/store/a-cline.drv\n" + fetched, ["cline"]),
+            (fetched, []),
+            ("", []),
+        )
+        catalog = SoftwareCatalog("example", NEW_REF)
+        for stderr, expected in cases:
+            with self.subTest(stderr=stderr), patch("nix2office.software.evaluate", return_value=drvs), \
+                    patch("nix2office.software.subprocess.run") as run:
+                run.return_value.stderr = stderr
+                self.assertEqual(catalog.uncached_packages(["cline", "mousepad"]), expected)
+                self.assertEqual(run.call_args.args[0][-2:], [drv + "^*" for drv in drvs])
+                self.assertIn("--dry-run", run.call_args.args[0])
+
+    def test_unreachable_cache_is_not_reported_as_missing_builds(self):
+        catalog = SoftwareCatalog("example", NEW_REF)
+        with patch("nix2office.software.evaluate", return_value=["/nix/store/a-cline.drv"]), \
+                patch("nix2office.software.subprocess.run") as run:
+            run.return_value.stderr = ("warning: unable to download 'https://cache.nixos.org/x'\n"
+                                       "this derivation will be built:\n  /nix/store/a-cline.drv\n")
+            missing, note = missing_builds(catalog, ["cline"])
+        self.assertEqual(missing, [])
+        self.assertIn("кешът е недостъпен", note)
+
+    def test_built_in_fonts_are_not_added_as_packages(self):
+        with self.assertRaisesRegex(ConfigError, "вече включени"):
+            validate_machine({"disk": DISK, "apps": {"packages": ["corefonts"]}})
+
+    def test_unfree_results_are_searched_unless_the_deployment_cannot_build_them(self):
+        rows = [{"attr": "test-editor", "name": "test-editor", "version": "1",
+                 "description": "Editor", "unfree": True}]
+        for options, expected in (({}, True), ({"unfree": False}, False)):
+            with self.subTest(expected=expected), \
+                    patch("nix2office.software.evaluate", return_value=rows) as evaluate:
+                catalog = SoftwareCatalog("example", NEW_REF, **options)
+                self.assertIn("unfree · Editor", catalog.search("test-editor")[0][1])
+                self.assertIs(evaluate.call_args.kwargs["unfree"], expected)
+
     def test_cyberus_pin_is_addressable_by_its_locked_archive_hash(self):
         lock = deployment_lock("a" * 40)
         url = f"https://channels.cyberus-linux.com/permanent/ctrlos-{'a' * 40}.tar.xz"
@@ -110,6 +157,7 @@ class SoftwareTests(unittest.TestCase):
     def test_update_compares_system_pins_and_names_unavailable_package(self):
         catalog = SoftwareCatalog("example")
         catalog.nixpkgs = NEW_REF
+        catalog.unfree = True
         self.assertEqual(locked_nixpkgs(deployment_lock("a" * 40), deployment=True), OLD_REF)
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "flake.lock"

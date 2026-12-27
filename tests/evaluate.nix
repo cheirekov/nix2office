@@ -179,8 +179,25 @@ let
                 # Cover deployments converted from Office that still request an SMB server.
                 sharing.mode = lib.mkForce (if variant.services || thin then "both" else "client");
                 vpn.tailscale = lib.mkForce variant.services;
+                vpn.wireguardPublicKey = lib.mkForce (
+                  lib.optionalString variant.services "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                );
+                vpn.wireguardEndpoint = lib.mkForce "vpn.example.org:51820";
+                vpn.wireguardAddresses = lib.mkForce [ "10.9.0.2/32" ];
+                vpn.wireguardAllowedIps = lib.mkForce [ "10.9.0.0/24" ];
+                vpn.wireguardDns = lib.mkForce [
+                  "10.9.0.1"
+                  "office.example"
+                ];
+                vpn.wireguardEnvironmentFile = lib.mkForce "/run/secrets/wireguard";
+                vpn.tailscaleAuthKey = lib.mkForce variant.services;
+                vpn.tailscaleAuthKeyFile = lib.mkForce "/run/secrets/tailscale";
                 vpn.zerotier = lib.mkForce variant.services;
                 vpn.zerotierNetworks = lib.mkForce (lib.optional variant.services "0123456789abcdef");
+                vpn.easytier = lib.mkForce variant.services;
+                vpn.easytierGui = lib.mkForce variant.services;
+                vpn.easytierNetwork = lib.mkForce (lib.optionalString variant.services "office");
+                vpn.easytierSecretFile = lib.mkForce "/run/secrets/easytier";
               };
             })
           ];
@@ -238,6 +255,7 @@ let
     assert c.hardware.bluetooth.enable == variant.services;
     assert c.services.blueman.enable == variant.services;
     assert c.hardware.enableAllFirmware == variant.services;
+    assert c.nixpkgs.config.allowUnfree;
     assert
       (builtins.elem "intel-vaapi-driver" (map lib.getName c.hardware.graphics.extraPackages))
       == ((variant.gpuDriver or "unknown") == "i915");
@@ -303,7 +321,35 @@ let
       lib.hasInfix "ip saddr 0.0.0.0/0 tcp dport 21118 accept" c.networking.firewall.extraInputRules
       == variant.services;
     assert c.services.tailscale.enable == variant.services;
+    assert
+      (builtins.hasAttr "wg-office" c.networking.networkmanager.ensureProfiles.profiles)
+      == variant.services;
+    assert
+      !variant.services
+      || (
+        let
+          wg = c.networking.networkmanager.ensureProfiles.profiles.wg-office;
+        in
+        wg.wireguard.private-key == "$WG_PRIVATE_KEY"
+        && wg.connection.autoconnect == false
+        && wg.ipv4.address1 == "10.9.0.2/32"
+        && wg.ipv4.dns == "10.9.0.1;"
+        && wg.ipv4.dns-search == "office.example;"
+        && wg.ipv6.method == "disabled"
+      );
+    assert c.services.tailscale.authKeyFile == (if variant.services then "/run/secrets/tailscale" else null);
+    assert
+      !variant.services
+      || builtins.elem "--operator=maria" c.services.tailscale.extraUpFlags;
     assert c.services.zerotierone.enable == variant.services;
+    assert (builtins.hasAttr "easytier" c.systemd.services) == variant.services;
+    assert
+      !variant.services || lib.hasInfix "--private-mode true" c.systemd.services.easytier.script;
+    assert builtins.elem 11010 c.networking.firewall.allowedUDPPorts == variant.services;
+    assert !(variant.services && !thin) || c.security.polkit.enablePkexecWrapper;
+    assert
+      builtins.elem "easytier-gui" (map lib.getName c.environment.systemPackages)
+      == (variant.services && !thin);
     assert
       !office || (builtins.hasAttr "autostart/nextcloud.desktop" home.xdg.configFile) == variant.services;
     assert c.boot.loader.systemd-boot.enable == (variant.boot == "uefi");

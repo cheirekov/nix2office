@@ -92,9 +92,24 @@ let
     ];
     vpn = [
       "wireguard"
+      "wireguard_addresses"
+      "wireguard_dns"
+      "wireguard_mtu"
+      "wireguard_public_key"
+      "wireguard_endpoint"
+      "wireguard_allowed_ips"
+      "wireguard_keepalive"
+      "wireguard_autoconnect"
+      "wireguard_preshared_key"
       "tailscale"
+      "tailscale_auth_key"
       "zerotier"
       "zerotier_networks"
+      "easytier"
+      "easytier_gui"
+      "easytier_network"
+      "easytier_peers"
+      "easytier_ipv4"
     ];
     admin = [
       "network"
@@ -194,7 +209,7 @@ in
       directIpAccess = (m.remote_support or { }).direct_ip_access or false;
     };
     tools.comma.enable = (m.tools or { }).comma or false;
-    fonts.microsoftCore = (m.fonts or { }).microsoft_core or false;
+    fonts.microsoftCore = (m.fonts or { }).microsoft_core or true;
     fonts.officeFallbacks = (m.fonts or { }).office_fallbacks or true;
     diskDevice = m.disk;
     bootMode = m.boot_mode;
@@ -226,9 +241,30 @@ in
     };
     vpn = {
       wireguard = vpn.wireguard or true;
+      wireguardAddresses = vpn.wireguard_addresses or [ ];
+      wireguardDns = vpn.wireguard_dns or [ ];
+      wireguardMtu = vpn.wireguard_mtu or 0;
+      wireguardPublicKey = vpn.wireguard_public_key or "";
+      wireguardEndpoint = vpn.wireguard_endpoint or "";
+      wireguardAllowedIps = vpn.wireguard_allowed_ips or [ ];
+      wireguardKeepalive = vpn.wireguard_keepalive or 0;
+      wireguardAutoconnect = vpn.wireguard_autoconnect or false;
+      wireguardPresharedKey = vpn.wireguard_preshared_key or false;
+      wireguardSopsFile =
+        if (vpn.wireguard_public_key or "") != "" then dirOf file + "/wireguard.yaml" else null;
       tailscale = vpn.tailscale or false;
+      tailscaleAuthKey = vpn.tailscale_auth_key or false;
+      tailscaleSopsFile =
+        if vpn.tailscale_auth_key or false then dirOf file + "/tailscale.yaml" else null;
       zerotier = vpn.zerotier or false;
       zerotierNetworks = vpn.zerotier_networks or [ ];
+      easytier = vpn.easytier or false;
+      easytierGui = vpn.easytier_gui or false;
+      easytierNetwork = vpn.easytier_network or "";
+      easytierPeers = vpn.easytier_peers or [ ];
+      easytierIpv4 = vpn.easytier_ipv4 or "";
+      # The encrypted network secret lies beside machine.toml.
+      easytierSopsFile = if vpn.easytier or false then dirOf file + "/easytier.yaml" else null;
     };
     adminNetwork = admin.network or "0.0.0.0/0";
     adminAuthorizedKeys = lib.optional ((admin.ssh_public_key or "") != "") admin.ssh_public_key;
@@ -273,7 +309,7 @@ in
   };
   nix2office.devices = {
     bluetooth = (m.devices or { }).bluetooth or false;
-    unfreeFirmware = (m.devices or { }).unfree_firmware or false;
+    unfreeFirmware = (m.devices or { }).unfree_firmware or true;
   };
   boot.initrd.kernelModules = hardware.initrd_modules or [ ];
 }

@@ -10,11 +10,23 @@ from .software import nix_json
 
 
 def selected_packages(machine):
-    if machine["role"] == "thin":
-        return []
-    apps = machine["apps"]
-    return [name for name, package in UPSTREAM_PACKAGES.items()
-            if (name in apps["extra"] if package["group"] == "extra" else apps[package["group"]])]
+    apps, thin = machine["apps"], machine["role"] == "thin"
+
+    def selected(name, group):
+        if group == "vpn":
+            return machine["vpn"][name.replace("-", "_")] and not (thin and name == "easytier-gui")
+        if thin:
+            return False
+        return name in apps["extra"] if group == "extra" else apps[group]
+
+    return [name for name, package in UPSTREAM_PACKAGES.items() if selected(name, package["group"])]
+
+
+def required_upstream(machine):
+    """Packages which the built revision must know: saved pins and enabled VPN packages."""
+    pins = machine["apps"]["upstream_pins"]
+    return [*pins, *(name for name in selected_packages(machine)
+                     if UPSTREAM_PACKAGES[name]["group"] == "vpn" and name not in pins)]
 
 
 def upstream_packages(source):
@@ -40,7 +52,7 @@ def require_upstream_pins(source, pins, *, packages=None):
     except (ConfigError, AttributeError):
         compatible = False
     if not compatible:
-        raise ConfigError("Избери съвместима ревизия на Nix2office за записаните версии извън nixpkgs.")
+        raise ConfigError("Избери съвместима ревизия на Nix2office за EasyTier и записаните версии извън nixpkgs.")
 
 
 def version_key(version):

@@ -193,6 +193,7 @@ class Revision:
         if machine["role"] == "thin":
             return {}
         apps = machine["apps"]
+        easytier = [name for name in ("easytier", "easytier-gui") if machine["vpn"][name.replace("-", "_")]]
         options = {
             "browser": apps["browser"], "office": apps["office"], "artcraft": apps["artcraft"],
             "pdfEditor": apps["pdf_editor"], "extra": apps["extra"], "packages": [],
@@ -211,7 +212,11 @@ class Revision:
             selected = import (project.outPath + "/lib/applications.nix") {{ inherit pkgs apps; }};
             packages = selected.officePackages
               ++ selected.artcraftPackages ++ selected.pdfPackages ++ selected.extraPackages
-              ++ pkgs.lib.optional {str(apps["nextcloud"]).lower()} pkgs.nextcloud-client;
+              ++ pkgs.lib.optional {str(apps["nextcloud"]).lower()} pkgs.nextcloud-client
+              ++ map (name: import (project.outPath + "/packages/${{name}}.nix") {{
+                inherit pkgs; pins = apps.upstreamPins;
+              }}) (builtins.filter (name: builtins.pathExists (project.outPath + "/packages/${{name}}.nix"))
+                (builtins.fromJSON {json.dumps(json.dumps(easytier))}));
           in builtins.listToAttrs (map (p: {{
             name = p.pname or (pkgs.lib.getName p);
             value = p.version or (pkgs.lib.getVersion p);

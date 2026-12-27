@@ -38,14 +38,22 @@ in
     ./thin-client.nix
   ];
   options.nix2office = (import ../lib/desktop-options.nix { inherit lib; }) // {
-    fonts.microsoftCore = lib.mkEnableOption "Microsoft core fonts (unfreeRedistributable)";
+    fonts.microsoftCore = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Microsoft core fonts (unfreeRedistributable).";
+    };
     fonts.officeFallbacks = lib.mkOption {
       type = lib.types.bool;
       default = true;
       description = "Carlito and Caladea office font fallbacks.";
     };
     devices.bluetooth = lib.mkEnableOption "Bluetooth and the Blueman desktop controls";
-    devices.unfreeFirmware = lib.mkEnableOption "additional unfree firmware (explicit opt-in)";
+    devices.unfreeFirmware = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Additional unfree firmware (hardware.enableAllFirmware).";
+    };
     performance.cpuGovernor = lib.mkOption {
       type = lib.types.enum [
         "auto"
@@ -521,28 +529,8 @@ in
         ])
         ++ lib.optional cfg.fonts.microsoftCore pkgs.corefonts
       );
-    # Limit unfree software to the browser and explicitly enabled features.
-    nixpkgs.config.allowUnfreePredicate =
-      pkg:
-      lib.getName pkg == "google-chrome"
-      || (
-        cfg.role != "office"
-        && lib.any (name: builtins.elem (lib.getName pkg) (kioskClients.${name}.unfree or [ ])) (
-          lib.optional cfg.thinClient.awsWorkSpaces "aws-workspaces" ++ cfg.thinClient.nativeClients
-        )
-      )
-      || (cfg.fonts.microsoftCore && lib.getName pkg == "corefonts")
-      || (
-        cfg.devices.unfreeFirmware
-        && builtins.elem (lib.getName pkg) [
-          "broadcom-bt-firmware"
-          "b43-firmware"
-          "b43-firmware-cutter"
-          "xone-dongle-firmware"
-          "facetimehd-calibration"
-          "facetimehd-firmware"
-        ]
-      );
+    # Office users expect search results to install; broken and insecure stay blocked.
+    nixpkgs.config.allowUnfree = true;
 
     environment.systemPackages =
       (with pkgs; [

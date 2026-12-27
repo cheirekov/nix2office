@@ -5,15 +5,18 @@ from io import StringIO
 import json
 from pathlib import Path
 
-from .config import ConfigError, DEFAULTS, validate_machine, validate_public_key
+from .config import ConfigError, DEFAULTS, enable_standard_extras, validate_machine, validate_public_key
 from .deployment import PreparationError, check_destination, summary
-from .editors import edit_applications, edit_desktop, edit_files, edit_hardware
+from .editors import (
+    easytier_name_check, edit_applications, edit_desktop, edit_files, edit_hardware, edit_text, files_summary,
+)
 from .revisions import Revision, UpdateCheck, pick_explicit_revision, public_revision, revision_report
 from .ssh_keys import choose_public_key
 from .hardware import describe_inventory, eligible_disks, machine_hardware, probe
 from .software import SoftwareCatalog, choose_software, supports_packages
 from .tui import Section, TerminalMenus, choose_section
 from .upstream import check_updates, selected_packages
+from .wireguard import conf_check, import_profile, remove_profile
 
 
 class Cancelled(Exception):
@@ -145,7 +148,6 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
             print("Bluetooth: не е открит адаптер; BlueZ/Blueman остават изключени. Може да се включат по-късно в machine.toml.")
         else:
             m["devices"]["bluetooth"] = ask(q.confirm("Открит Bluetooth: включване на BlueZ + Blueman?" if inventory else "Bluetooth + Blueman (няма хардуерна проверка)?", default=bool(inventory)))
-        m["devices"]["unfree_firmware"] = ask(q.confirm("Допълнителен unfree firmware? Redistributable firmware вече е включен.", default=False))
         governors = [("auto", "Автоматично — запази избора на ядрото")]
         recommended = recommended_governor
         if recommended != "auto":
@@ -216,10 +218,6 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
     def temporary_apps():
         m["tools"]["comma"] = ask(q.confirm("Comma — временни програми с готов малък индекс (отделен фиксиран nixpkgs)?", default=m["tools"]["comma"]))
 
-    def fonts():
-        m["fonts"]["office_fallbacks"] = ask(q.confirm("Carlito/Caladea — съвместими заместители за Calibri/Cambria?", default=m["fonts"]["office_fallbacks"]))
-        m["fonts"]["microsoft_core"] = ask(q.confirm("Microsoft Core Fonts — Times New Roman, Arial и др. (unfree, със собствен лиценз)?", default=m["fonts"]["microsoft_core"]))
-
     def connections():
         if m["role"] != "office":
             from .thin_client import choose as choose_thin
@@ -240,9 +238,35 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
             q.Choice("WireGuard — NetworkManager import", value="wireguard", checked=m["vpn"]["wireguard"]),
             q.Choice("Tailscale — отделна услуга + Trayscale GUI", value="tailscale", checked=m["vpn"]["tailscale"]),
             q.Choice("ZeroTier — отделна услуга; настройка през admin/CLI", value="zerotier", checked=m["vpn"]["zerotier"]),
+            q.Choice("EasyTier — услуга; мрежата се задава тук", value="easytier", checked=m["vpn"]["easytier"]),
+            *([q.Choice("EasyTier GUI — отваря се с admin парола", value="easytier_gui", checked=m["vpn"]["easytier_gui"])]
+              if m["role"] != "thin" else []),
         ]))
-        for name in ("wireguard", "tailscale", "zerotier"):
+        for name in ("wireguard", "tailscale", "zerotier", "easytier", "easytier_gui"):
             m["vpn"][name] = name in enabled
+        if not m["vpn"]["wireguard"]:
+            remove_profile(m["vpn"])
+        else:
+            path = ask(q.text("WireGuard: път до .conf файл за профил wg-office (празно = без профил):", default="",
+                              validate=lambda value: not value.strip() or conf_check(value)))
+            if path.strip():
+                import_profile(m["vpn"], path)
+                m["vpn"]["wireguard_autoconnect"] = ask(q.confirm(
+                    "WireGuard: да се свързва автоматично?", default=m["vpn"]["wireguard_autoconnect"]))
+            else:
+                remove_profile(m["vpn"])
+        m["vpn"]["tailscale_auth_key"] = m["vpn"]["tailscale"] and ask(q.confirm(
+            "Tailscale: първо включване с auth key? Ключът изтича. Без него входът е през Trayscale.",
+            default=m["vpn"]["tailscale_auth_key"]))
+        if not m["vpn"]["easytier"]:
+            m["vpn"].update(easytier_network="", easytier_peers=[], easytier_ipv4="")
+        else:
+            m["vpn"]["easytier_network"] = ask(q.text("Име на EasyTier мрежата:", default=m["vpn"]["easytier_network"],
+                                                      validate=easytier_name_check)).strip()
+            if not edit_text(m, q, "vpn", "easytier_peers", "EasyTier peers, разделени с интервал (може празно):"):
+                raise Cancelled
+            if not edit_text(m, q, "vpn", "easytier_ipv4", "EasyTier IPv4 (напр. 10.144.144.2/24; празно = DHCP):"):
+                raise Cancelled
         m["vpn"]["zerotier_networks"] = []
         if m["vpn"]["zerotier"]:
             while True:
@@ -287,7 +311,6 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
         # tools. The dashboard can accept them without replaying related prompts.
         if m["profile"] == "standard":
             m["apps"]["pdf_editor"] = "both"
-        from .remote_support import choose as choose_support
         from .thin_client import edit_connections
 
         return install_sections(m, dest, q, inventory, disks, choose_role, {
@@ -296,7 +319,6 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
             "desktop": lambda: edit_desktop(m, terminal),
             "comma": temporary_apps, "files": lambda: edit_files(m, terminal), "access": access,
             "connections": lambda: edit_connections(m, terminal),
-            "support": lambda: choose_support(m, terminal, ask),
         }, ask, source=source, generate_passwords=args.generate_passwords,
             revision_options=getattr(args, "revision_options", None), nixpkgs=getattr(args, "nixpkgs", None))
 
@@ -309,7 +331,6 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
     if m["role"] != "thin":
         extras()
         temporary_apps()
-        fonts()
     connections()
     desktop()
     network()
@@ -375,6 +396,8 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
                 connections_selected = has_connections
                 generated = saved.get("generated") is True
                 machine.update(restored)
+                # An older draft may hold choices which no longer have a menu item.
+                enable_standard_extras(machine)
                 if source == launcher_source and (override := saved.get("revision")):
                     try:
                         revision = Revision(public_revision(override), nixpkgs)
@@ -430,13 +453,11 @@ def install_sections(machine, dest, menus, inventory, disks, choose_role, editor
                 Section("programs", "Приложения", f"{machine['apps']['browser']} · {office}"
                         + (f"\nДопълнителни · {', '.join(packages)}" if packages else "")),
             ])
-        sections.append(Section("files", "Файлове и мрежа" if role != "thin" else "Мрежа",
-                                "Синхронизация, споделяне и VPN" if role != "thin" else "VPN"))
+        sections.append(Section("files", "Мрежа и свързаност", files_summary(machine)))
         if role != "office":
             sections.append(Section("connections", "Отдалечени връзки" if connections_selected else "! Отдалечени връзки",
                                     "Профили за отдалечена работа" if connections_selected else "Добави връзка"))
         sections.extend([
-            Section("support", "Отдалечена поддръжка", f"RustDesk · {machine['remote_support']['mode']}"),
             Section("advanced", "Разширени", "Хардуер, профил и временни приложения"),
         ])
         sections.append(Section("review", "Преглед", "Попълни " + ", ".join(missing) if missing else "Готово за преглед и build"))

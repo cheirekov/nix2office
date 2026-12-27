@@ -21,6 +21,13 @@ RELEASE_VERSION = r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}"
 PACKAGE_ATTR = r"[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*"
 KIOSK_CLIENTS = json.loads(Path(__file__).with_name("kiosk-clients.json").read_text())
 
+# Written to machine.toml only when set; older pinned revisions reject unknown keys.
+OPTIONAL_VPN_KEYS = ("tailscale_auth_key", "easytier", "easytier_gui", "easytier_network",
+                     "easytier_peers", "easytier_ipv4",
+                     "wireguard_addresses", "wireguard_dns", "wireguard_mtu", "wireguard_public_key",
+                     "wireguard_endpoint", "wireguard_allowed_ips", "wireguard_keepalive", "wireguard_autoconnect",
+                     "wireguard_preshared_key")
+
 DEFAULTS = {
     "version": 1,
     "hostname": "office-pc",
@@ -33,19 +40,25 @@ DEFAULTS = {
     "remote_support": {"mode": "off", "id_server": "", "relay_server": "", "public_key": "", "ip_whitelist": [], "direct_ip_access": False},
     "thin_client": {"credentials": "interactive", "allow_other_account": False, "allow_personal_connections": False, "redirect": ["smartcard", "clipboard", "audio", "drives", "usb"], "kep_provider": "", "usb_storage": False, "fullscreen": False, "unicode_keyboard": False, "gfx": "auto", "profiles": [], "portals": [], "aws_workspaces": False, "native_clients": [], "startup": "auto", "startup_profile": ""},
     "tools": {"comma": False},
-    "fonts": {"microsoft_core": False, "office_fallbacks": True},
-    "devices": {"bluetooth": False, "unfree_firmware": False},
+    "fonts": {"microsoft_core": True, "office_fallbacks": True},
+    "devices": {"bluetooth": False, "unfree_firmware": True},
     "user": {"name": "office", "full_name": "Офис", "email": ""},
     "apps": {"browser": "firefox-esr", "office": "libreoffice", "pdf_editor": "pdfarranger", "nextcloud": True, "artcraft": False, "extra": [], "packages": [], "upstream_pins": {}},
     "keyboard": {"bulgarian": "phonetic"},
     "sharing": {"mode": "client", "workgroup": "WORKGROUP", "folder": "Shared", "network": "0.0.0.0/0", "read_only": False},
-    "vpn": {"wireguard": True, "tailscale": False, "zerotier": False, "zerotier_networks": []},
+    "vpn": {"wireguard": True, "tailscale": False, "tailscale_auth_key": False, "zerotier": False, "zerotier_networks": [],
+            "easytier": False, "easytier_gui": False, "easytier_network": "", "easytier_peers": [], "easytier_ipv4": "",
+            "wireguard_addresses": [], "wireguard_dns": [], "wireguard_mtu": 0, "wireguard_public_key": "",
+            "wireguard_endpoint": "", "wireguard_allowed_ips": [], "wireguard_keepalive": 0,
+            "wireguard_autoconnect": False, "wireguard_preshared_key": False},
     "admin": {"network": "0.0.0.0/0", "ssh_public_key": ""},
     "hardware": {"cpu": "", "cpu_vendor": "unknown", "cpu_family": 0, "cpu_model": 0, "cpu_max_mhz": 0,
                  "frequency_drivers": [], "frequency_governors": [], "frequency_current_governors": [],
                  "memory_mib": 0, "threads": 0, "boot_mode": "unknown", "initrd_modules": [], "pci_ids": [], "usb_ids": [], "bluetooth_detected": False},
 }
 AWS_WORKSPACES_PROFILE = "aws-workspaces"
+# Enabled without a menu item; machine.toml can still hold them for a plain rebuild.
+STANDARD_EXTRAS = (("fonts", "office_fallbacks"), ("fonts", "microsoft_core"), ("devices", "unfree_firmware"))
 BROWSERS = ("firefox-esr", "chromium", "brave", "google-chrome")
 KEP_PROVIDERS = {
     "unspecified": "Ще избера по-късно",
@@ -66,6 +79,33 @@ RESERVED_USERS = {
     "list", "irc", "gnats", "messagebus", "polkituser", "sshd", "ntp", "chrony",
     "dbus", "avahi", "cups", "rpc",
 }
+
+
+def enable_standard_extras(machine):
+    """Switch on the standard extras. Return whether anything was off."""
+    changed = False
+    for section, key in STANDARD_EXTRAS:
+        changed = changed or not machine[section][key]
+        machine[section][key] = True
+    return changed
+
+
+def missing_standard_extras(raw):
+    """Changes which write every standard extra into a parsed machine.toml."""
+    changes = {}
+    for section, key in STANDARD_EXTRAS:
+        if raw.get(section, {}).get(key) is not True:
+            changes.setdefault(section, {})[key] = True
+    return changes
+
+
+def as_recorded(machine, raw):
+    """Show an absent key the way an older pinned revision builds it."""
+    recorded = {section: dict(value) if isinstance(value, dict) else value for section, value in machine.items()}
+    for section, key in STANDARD_EXTRAS:
+        if key not in raw.get(section, {}):
+            recorded[section][key] = key == "office_fallbacks"
+    return recorded
 
 
 def text(value, field, limit=512):
@@ -123,6 +163,78 @@ def validate_public_key(value):
             raise ValueError
     except (ValueError, UnicodeError, struct.error):
         raise ConfigError("admin.ssh_public_key: expected one OpenSSH public key, never a private key.") from None
+
+
+def validate_wireguard(vpn):
+    """Check the public part of the single wg-office profile; keys live in SOPS."""
+    lists = {name: vpn.get("wireguard_" + name, []) for name in ("addresses", "dns", "allowed_ips")}
+    for name, values in lists.items():
+        if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+            raise ConfigError(f"vpn.wireguard_{name}: очаква се списък.")
+    numbers = {name: vpn.get("wireguard_" + name, 0) for name in ("mtu", "keepalive")}
+    flags = [vpn.get("wireguard_" + name, False) for name in ("autoconnect", "preshared_key")]
+    public_key = text(vpn.get("wireguard_public_key", ""), "vpn.wireguard_public_key", 44)
+    endpoint = text(vpn.get("wireguard_endpoint", ""), "vpn.wireguard_endpoint")
+    if any(type(value) is not int for value in numbers.values()) or any(type(flag) is not bool for flag in flags):
+        raise ConfigError("vpn.wireguard_*: невалиден тип на MTU, keepalive или отметка.")
+    if not public_key:
+        if endpoint or any(lists.values()) or any(numbers.values()) or any(flags):
+            raise ConfigError("WireGuard профилът изисква vpn.wireguard_public_key.")
+        return
+    if not vpn.get("wireguard"):
+        raise ConfigError("Включи vpn.wireguard, преди да задаваш профил.")
+    if not re.fullmatch(r"[A-Za-z0-9+/]{43}=", public_key):
+        raise ConfigError("vpn.wireguard_public_key: невалиден публичен ключ.")
+    match = re.fullmatch(r"(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+):([0-9]{1,5})", endpoint)
+    if not match or not 1 <= int(match[2]) <= 65535:
+        raise ConfigError("vpn.wireguard_endpoint: очаква се host:port.")
+    try:
+        if not lists["addresses"] or not lists["allowed_ips"]:
+            raise ValueError
+        for value in lists["addresses"]:
+            ipaddress.ip_interface(value)
+        for value in lists["allowed_ips"]:
+            ipaddress.ip_network(value)
+        if any("/" not in value or "%" in value for value in lists["addresses"] + lists["allowed_ips"]):
+            raise ValueError
+    except ValueError:
+        raise ConfigError("WireGuard: нужни са Address и AllowedIPs като адреси с префикс.") from None
+    if any(not re.fullmatch(r"[A-Za-z0-9.:_-]{1,253}", value) for value in lists["dns"]):
+        raise ConfigError("vpn.wireguard_dns: очакват се IP адреси или домейни.")
+    families = {ipaddress.ip_interface(value).version for value in lists["addresses"]}
+    for value in lists["dns"]:
+        try:
+            version = ipaddress.ip_address(value).version
+        except ValueError:
+            continue
+        if version not in families:
+            raise ConfigError(f"WireGuard: DNS сървър по IPv{version} изисква и IPv{version} Address.")
+    if numbers["mtu"] and not 576 <= numbers["mtu"] <= 9200:
+        raise ConfigError("vpn.wireguard_mtu: извън допустимия диапазон.")
+    if not 0 <= numbers["keepalive"] <= 65535:
+        raise ConfigError("vpn.wireguard_keepalive: извън допустимия диапазон.")
+
+
+def validate_easytier(vpn):
+    name = text(vpn["easytier_network"], "vpn.easytier_network", 64)
+    peers = vpn["easytier_peers"]
+    if not isinstance(peers, list) or any(
+            not isinstance(peer, str) or len(peer) > 255
+            or not re.fullmatch(r"(tcp|udp|ws|wss|wg|quic|txt|srv|http|https)://[A-Za-z0-9._~:/?#\[\]@%=&+-]+", peer)
+            for peer in peers):
+        raise ConfigError("vpn.easytier_peers: очакват се адреси като tcp://vpn.example.com:11010.")
+    address = text(vpn["easytier_ipv4"], "vpn.easytier_ipv4")
+    if address:
+        try:
+            if not re.fullmatch(r"[0-9.]+(/([1-9]|[12][0-9]|30))?", address):
+                raise ValueError
+            ipaddress.IPv4Interface(address)
+        except ValueError:
+            raise ConfigError("vpn.easytier_ipv4: очаква се IPv4 адрес, напр. 10.144.144.2/24.") from None
+    if vpn["easytier"] and not name.strip():
+        raise ConfigError("vpn.easytier_network: въведи име на EasyTier мрежата.")
+    if not vpn["easytier"] and (name or peers or address):
+        raise ConfigError("Включи vpn.easytier, преди да задаваш мрежа, peers или IPv4.")
 
 
 def validate_machine(raw):
@@ -250,7 +362,7 @@ def validate_machine(raw):
     validate_public_key(m["admin"]["ssh_public_key"])
     for field, value in (("boot_splash", m["boot_splash"]), ("apps.nextcloud", m["apps"]["nextcloud"]), ("apps.artcraft", m["apps"]["artcraft"]),
                          ("sharing.read_only", sharing["read_only"]),
-                         *(("vpn." + k, m["vpn"][k]) for k in ("wireguard", "tailscale", "zerotier"))):
+                         *(("vpn." + k, m["vpn"][k]) for k in ("wireguard", "tailscale", "tailscale_auth_key", "zerotier", "easytier", "easytier_gui"))):
         if type(value) is not bool:
             raise ConfigError(f"{field}: expected true or false.")
     networks = m["vpn"]["zerotier_networks"]
@@ -258,6 +370,10 @@ def validate_machine(raw):
         raise ConfigError("vpn.zerotier_networks: expected a list of 16-digit hexadecimal network IDs.")
     if networks and not m["vpn"]["zerotier"]:
         raise ConfigError("Enable vpn.zerotier before supplying its network IDs.")
+    validate_easytier(m["vpn"])
+    validate_wireguard(m["vpn"])
+    if m["vpn"]["tailscale_auth_key"] and not m["vpn"]["tailscale"]:
+        raise ConfigError("Включи vpn.tailscale, преди да задаваш vpn.tailscale_auth_key.")
     for key, value in m["devices"].items():
         if type(value) is not bool:
             raise ConfigError(f"devices.{key}: expected true or false.")
@@ -411,6 +527,9 @@ def dump_machine(machine):
         arrays_of_tables = {}
         for key, value in values.items():
             if section == "apps" and key in ("packages", "upstream_pins") and not value:
+                continue
+            # Older pinned revisions reject unknown keys.
+            if section == "vpn" and key in OPTIONAL_VPN_KEYS and not value:
                 continue
             if section == "thin_client" and key in ("kep_provider", "usb_storage", "allow_other_account", "allow_personal_connections", "aws_workspaces", "native_clients") and not value:
                 continue

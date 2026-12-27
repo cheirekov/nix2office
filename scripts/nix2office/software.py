@@ -5,11 +5,25 @@ import re
 import subprocess
 from urllib.parse import urlencode
 
-from .config import CATALOG, PACKAGE_ATTR, ConfigError, managed_app_route
+from .config import CATALOG, PACKAGE_ATTR, ConfigError, managed_app_route, toml_value
 from .tui import Section, choose_section
 
 
 NIX = ["nix", "--option", "builders", ""]
+# machine.toml key -> module option, for settings added after the first release.
+VPN_CAPABILITIES = {
+    "tailscale_auth_key": "tailscaleAuthKey",
+    "wireguard_addresses": "wireguardAddresses",
+    "wireguard_dns": "wireguardDns",
+    "wireguard_mtu": "wireguardMtu",
+    "wireguard_public_key": "wireguardPublicKey",
+    "wireguard_endpoint": "wireguardEndpoint",
+    "wireguard_allowed_ips": "wireguardAllowedIps",
+    "wireguard_keepalive": "wireguardKeepalive",
+    "wireguard_autoconnect": "wireguardAutoconnect",
+    "wireguard_preshared_key": "wireguardPresharedKey",
+}
+BUILD_HEADING = re.compile(r"(?:this derivation|these \d+ derivations) will be built:")
 PACKAGE_INFO = """
   attr:
   let
@@ -19,6 +33,7 @@ PACKAGE_INFO = """
       name = pkgs.lib.getName pkg;
       version = pkg.version or "";
       description = pkg.meta.description or "";
+      unfree = pkg.meta.unfree or false;
     } else null;
     evaluated = builtins.tryEval (builtins.deepSeq result result);
   in if evaluated.success then evaluated.value else null
@@ -32,6 +47,19 @@ def nix_json(command):
         return json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
         raise ConfigError("Не успях да прочета каталога за избраната Nix ревизия.") from None
+
+
+def planned_builds(stderr):
+    """Read the derivations which `nix build --dry-run` would build locally."""
+    listed, drvs = False, set()
+    for line in stderr.splitlines():
+        if BUILD_HEADING.fullmatch(line):
+            listed = True
+        elif listed and line.startswith("  "):
+            drvs.add(line.strip())
+        else:
+            listed = False
+    return drvs
 
 
 def input_node(lock, node, key):
@@ -58,9 +86,21 @@ def locked_nixpkgs(lock, *, deployment=False):
     raise ConfigError("Каталогът изисква поддържан, заключен системен nixpkgs input.")
 
 
-def evaluate(ref, expression):
-    return nix_json(["eval", "--json", f"{ref}#legacyPackages.x86_64-linux",
-                     "--apply", f"pkgs: let info = {PACKAGE_INFO}; in {expression}"])
+def evaluate(ref, expression, *, unfree=False):
+    if not unfree:
+        return nix_json(["eval", "--json", f"{ref}#legacyPackages.x86_64-linux",
+                         "--apply", f"pkgs: let info = {PACKAGE_INFO}; in {expression}"])
+    # Flake legacyPackages refuse unfree packages; import with the module's setting.
+    return nix_json(["eval", "--impure", "--json", "--expr", f'''
+      let
+        pkgs = import (builtins.getFlake {json.dumps(ref)}).outPath {{
+          system = "x86_64-linux";
+          config.allowUnfree = true;
+          overlays = [ ];
+        }};
+        info = {PACKAGE_INFO};
+      in {expression}
+    '''])
 
 
 def supports_packages(source):
@@ -76,10 +116,34 @@ def supports_packages(source):
     '''])
 
 
+def require_vpn_support(source, vpn):
+    # Refuse a revision whose machine adapter does not know the selected VPN settings.
+    fields = {key: option for key, option in VPN_CAPABILITIES.items() if vpn.get(key)}
+    if not fields:
+        return
+    table = "".join(f"{key} = {toml_value(vpn[key])}\n" for key in fields)
+    checks = " && ".join(f"(module.nix2office.vpn.{option} or null) == sample.vpn.{key}"
+                         for key, option in fields.items())
+    if not nix_json(["eval", "--impure", "--json", "--expr", f'''
+      let
+        project = builtins.getFlake {json.dumps(source)};
+        file = builtins.toFile "vpn-capability.toml" {json.dumps("[vpn]" + chr(10) + table)};
+        sample = builtins.fromTOML (builtins.readFile file);
+        accepted = builtins.tryEval (
+          let module = project.lib.machineModule file {{ lib = {{}}; }}; in {checks});
+      in accepted.success && accepted.value
+    ''']):
+        raise ConfigError("Избраната ревизия на Nix2office не приема настройките "
+                          + ", ".join(f"vpn.{key}" for key in fields)
+                          + ". Избери по-нова ревизия от „Обновяване“.")
+
+
 class SoftwareCatalog:
-    def __init__(self, source, nixpkgs=None):
+    def __init__(self, source, nixpkgs=None, *, unfree=True):
         self.source = source
         self.nixpkgs_override = nixpkgs
+        # False only for a deployment flake in which unfree packages cannot be allowed.
+        self.unfree = unfree
 
     @cached_property
     def nixpkgs(self):
@@ -113,12 +177,13 @@ class SoftwareCatalog:
               ++ matches
             ));
           in pkgs.lib.take 20 (builtins.filter (row: row != null) (map info wanted))
-        """)
+        """, unfree=self.unfree)
         for row in rows:
             attr = row["attr"]
             if attr not in CATALOG and re.fullmatch(PACKAGE_ATTR, attr):
                 route = managed_app_route(attr, row["name"])
-                description = f'{attr} {row["version"]} · {" ".join(row["description"].split())}'
+                license_note = "unfree · " if row.get("unfree") else ""
+                description = f'{attr} {row["version"]} · {license_note}{" ".join(row["description"].split())}'
                 found.append((attr, description + (f" · Настройка: {route}" if route else ""),
                               "managed" if route else "packages"))
         if not any(row[0] == query for row in found) and re.fullmatch(PACKAGE_ATTR, query):
@@ -130,7 +195,7 @@ class SoftwareCatalog:
         if not attrs:
             return {}
         values = " ".join(json.dumps(attr) for attr in attrs)
-        rows = evaluate(ref or self.nixpkgs, f"map info [ {values} ]")
+        rows = evaluate(ref or self.nixpkgs, f"map info [ {values} ]", unfree=self.unfree)
         versions = {}
         for attr, row in zip(attrs, rows, strict=True):
             route = managed_app_route(attr, row["name"] if row else "")
@@ -141,6 +206,38 @@ class SoftwareCatalog:
             if row:
                 versions[attr] = row["version"]
         return versions
+
+    def uncached_packages(self, attrs):
+        """Return the selected packages without a ready build, without building anything."""
+        if not attrs:
+            return []
+        values = " ".join(json.dumps(attr) for attr in attrs)
+        drvs = evaluate(self.nixpkgs, f"""map (attr:
+          (pkgs.lib.attrByPath (pkgs.lib.splitString "." attr) null pkgs).drvPath
+        ) [ {values} ]""", unfree=self.unfree)
+        try:
+            result = subprocess.run(
+                NIX + ["build", "--dry-run", "--no-link", "--impure", *(f"{drv}^*" for drv in drvs)],
+                capture_output=True, text=True, check=True, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            raise ConfigError("Проверката за готови build-ове не успя.") from None
+        # Without its cache Nix reports every missing path as a local build.
+        if "unable to download" in result.stderr or "disabling binary cache" in result.stderr:
+            raise ConfigError("Проверката за готови build-ове не успя: кешът е недостъпен.")
+        planned = planned_builds(result.stderr)
+        return [attr for attr, drv in zip(attrs, drvs, strict=True) if drv in planned]
+
+
+def missing_builds(catalog, attrs):
+    """Return the packages that need a local build and the note to show for them."""
+    try:
+        missing = catalog.uncached_packages(attrs)
+    except ConfigError as error:
+        return [], f"{error} Продължавам без нея."
+    if not missing:
+        return [], ""
+    return missing, (f'Няма готов build за: {", ".join(missing)}. Ще се изгради локално. '
+                     "Това може да е бавно или да спре с грешка.")
 
 
 def package_delta(before, after):
@@ -268,19 +365,24 @@ def choose_software(machine, q, catalog, *, restore_draft=False):
                 query = value.strip()
                 try:
                     results = catalog.search(query)
+                    hidden_unfree = not catalog.unfree
                 except ConfigError as error:
                     status = str(error)
                     continue
                 if not results:
                     status = "Няма съвпадения. Пробвай с по-кратко име на пакет."
+                    if hidden_unfree:
+                        status += " Unfree пакетите са скрити: добави nixpkgs.config.allowUnfree = true във flake.nix."
                     continue
                 available = [(attr, label, group) for attr, label, group in results if group != "managed"]
                 managed = [label for _, label, group in results if group == "managed"]
                 if not available:
                     status = managed[0]
                     continue
-                if managed:
-                    ui.details = "\n".join(managed)
+                notes = managed + (["Unfree пакетите са скрити: добави nixpkgs.config.allowUnfree = true във flake.nix."]
+                                   if hidden_unfree else [])
+                if notes:
+                    ui.details = "\n".join(notes)
                 chosen = ui.checkbox("Отбележи пакетите, които да останат в избора", choices=choices_for(available)).ask()
                 if chosen is not None:
                     for attr, _, group in available:

@@ -8,6 +8,7 @@ import subprocess
 from time import monotonic
 import tomllib
 
+from nix2office.efi_boot import BootEntryError, ensure_boot_entry
 from nix2office.tui import INSTALL_PROGRESS_PREFIX, copy_with_progress, transfer_size
 
 
@@ -163,5 +164,17 @@ known = deploy / "known_hosts"
 known.write_text(host + " " + public + "\n")
 known.chmod(0o600)
 print("Installed. Verified host key saved in private deployment known_hosts.", flush=True)
+# Last, so a refused NVRAM write leaves an otherwise complete system for --resume.
+if remote("if test -d /sys/firmware/efi; then echo uefi; fi", capture_output=True, text=True).stdout.strip():
+    def remote_status(command):
+        result = subprocess.run(ssh + [args.target, command], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+        return result.returncode, result.stdout
+
+    report_status("Проверка на UEFI записа за зареждане…")
+    try:
+        ensure_boot_entry(remote_status, report_status)
+    except BootEntryError as error:
+        raise SystemExit(str(error)) from None
 if args.reboot:
     remote("sudo -n sync; sudo -n systemctl reboot --no-block")

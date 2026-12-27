@@ -222,6 +222,8 @@
         );
       };
       packages.x86_64-linux.drivecraft = import ./packages/drivecraft.nix { inherit pkgs; };
+      packages.x86_64-linux.easytier = import ./packages/easytier.nix { inherit pkgs; };
+      packages.x86_64-linux.easytier-gui = import ./packages/easytier-gui.nix { inherit pkgs; };
       packages.x86_64-linux.install =
         let
           pkgs = nixpkgs.legacyPackages.x86_64-linux;

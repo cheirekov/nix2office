@@ -20,7 +20,7 @@ email = "maria@example.org" # optional metadata, no automatic account setup
 comma = false # Ready small database; separate pinned temporary nixpkgs
 
 [fonts]
-microsoft_core = false # Times New Roman, Arial, etc.; explicit unfree selection
+microsoft_core = true # Times New Roman, Arial, etc.; unfree licence
 office_fallbacks = true # Carlito and Caladea
 
 [apps]
@@ -67,10 +67,10 @@ threads = 0
 boot_mode = "unknown" # detected mode; root boot_mode above is the chosen mode
 initrd_modules = [] # detected KMS drivers, e.g. ["i915"]
 
-# BlueZ + Blueman when a Bluetooth adapter is present. Extra unfree firmware is opt-in.
+# BlueZ + Blueman when a Bluetooth adapter is present. Extra unfree firmware is on by default.
 [devices]
 bluetooth = false
-unfree_firmware = false
+unfree_firmware = true
 
 # Remote support after desktop login. Never put a password here.
 [remote_support]

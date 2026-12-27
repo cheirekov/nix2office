@@ -11,6 +11,7 @@ import subprocess
 from urllib.parse import parse_qs, urlparse
 
 from .config import ConfigError, KEP_PROVIDERS, KIOSK_CLIENTS, dump_machine, kiosk_client_names, load_machine, validate_machine
+from .wireguard import imported_env, matching_env, profile_digest, secret_matches
 
 
 class PreparationError(RuntimeError):
@@ -100,7 +101,8 @@ def prompt_password(label, minimum=8, maximum=None, *, menus=None):
         menus.section = "Пароли"
         menus.details = ""
     while True:
-        first = ask(f"Парола за {label} (не се показва): ")
+        visibility = "не се показва" if menus is None else "показват се звездички"
+        first = ask(f"Парола за {label} ({visibility}): ")
         if len(first) < minimum or (maximum is not None and len(first) > maximum) or any(ord(c) < 32 or ord(c) == 127 for c in first):
             limits = f"{minimum}–{maximum}" if maximum is not None else f"поне {minimum}"
             notice(f"Използвай {limits} знака, без контролни символи. Опитай отново.")
@@ -119,6 +121,21 @@ def collect_passwords(user, generate=False, *, menus=None):
     return {name: prompt_password(name, menus=menus) for name in (user, "admin")}
 
 
+# Set in the private flake, so it also covers pins whose module allows only listed packages.
+UNFREE_MODULE = "{ nixpkgs.config.allowUnfree = true; }"
+UNFREE_SETTING = re.compile(r"^[^#\n]*\bnixpkgs\.config\.allowUnfree\s*=\s*(true|false)\b", re.M)
+OFFICE_MODULE = re.compile(r"^([ \t]*)nix2office\.nixosModules\.office[ \t]*\n", re.M)
+
+
+def allow_unfree(flake_text):
+    """Return the flake with unfree packages allowed, or None if it must be edited by hand."""
+    if setting := UNFREE_SETTING.search(flake_text):
+        return flake_text if setting[1] == "true" else None
+    if len(OFFICE_MODULE.findall(flake_text)) != 1:
+        return None
+    return OFFICE_MODULE.sub(lambda match: f"{match[0]}{match[1]}{UNFREE_MODULE}\n", flake_text)
+
+
 def _flake(source, nixpkgs=None):
     source_nix = json.dumps(source)
     content = '''{
@@ -132,6 +149,7 @@ def _flake(source, nixpkgs=None):
         system = "x86_64-linux";
         modules = [
           nix2office.nixosModules.office
+          UNFREE
           nix2office.nixosModules.disk
           (nix2office.lib.machineModule ./machine.toml)
           ./host.nix
@@ -157,7 +175,7 @@ def _flake(source, nixpkgs=None):
       };
     };
 }
-'''.replace("SOURCE", source_nix)
+'''.replace("SOURCE", source_nix).replace("UNFREE", UNFREE_MODULE)
     if nixpkgs:
         from .system_updates import pin_system
         content = pin_system(content, nixpkgs)
@@ -186,24 +204,74 @@ def _host(user):
 '''.replace("INITIAL_USER", json.dumps(user))
 
 
+def _write_secret(dest, filename, values):
+    """Encrypt for the host and operator keys and add the file to the private flake."""
+    recipients = [run('age-keygen', '-y', str(dest/'keys'/f'{name}.age')).stdout.strip() for name in ('host', 'operator')]
+    encrypted = run('sops', '--encrypt', '--age', ','.join(recipients), '--input-type', 'json', '--output-type', 'yaml',
+                    '/dev/stdin', input=json.dumps(values)).stdout
+    _write(dest/filename, encrypted)
+    run('git', '-C', str(dest), 'add', filename)
+
+
 def prepare_rustdesk_secret(machine, dest, *, menus=None):
     if machine['remote_support']['mode'] != 'unattended' or (dest/'rustdesk.yaml').exists():
         return
     password = prompt_password('RustDesk — постоянна парола, 12–128 знака', minimum=12, maximum=128, menus=menus)
-    recipients = [run('age-keygen', '-y', str(dest/'keys'/f'{name}.age')).stdout.strip() for name in ('host', 'operator')]
-    encrypted = run('sops', '--encrypt', '--age', ','.join(recipients), '--input-type', 'json', '--output-type', 'yaml', '/dev/stdin', input=json.dumps({'password': password})).stdout
-    _write(dest/'rustdesk.yaml', encrypted)
-    run('git', '-C', str(dest), 'add', 'rustdesk.yaml')
+    _write_secret(dest, 'rustdesk.yaml', {'password': password})
+
+
+def prepare_easytier_secret(machine, dest, *, menus=None):
+    if not machine['vpn']['easytier'] or (dest/'easytier.yaml').exists():
+        return
+    password = prompt_password('EasyTier — тайна на мрежата (network secret)', minimum=1, menus=menus)
+    _write_secret(dest, 'easytier.yaml', {'secret': password})
+
+
+def prepare_tailscale_secret(machine, dest, *, menus=None):
+    if not machine['vpn']['tailscale_auth_key'] or (dest/'tailscale.yaml').exists():
+        return
+    key = prompt_password('Tailscale — auth key за първото включване (изтича)', minimum=1, menus=menus)
+    _write_secret(dest, 'tailscale.yaml', {'auth-key': key})
+
+
+def wireguard_secret_action(vpn, dest):
+    """What has to happen with wireguard.yaml: nothing, create it, or replace it."""
+    if not vpn['wireguard_public_key']:
+        return ''
+    if not (dest/'wireguard.yaml').exists():
+        return 'създаване'
+    # A file left by an interrupted replacement belongs to another profile.
+    if imported_env(vpn) or not secret_matches(vpn, dest/'wireguard.yaml'):
+        return 'замяна'
+    return ''
+
+
+def prepare_wireguard_secret(machine, dest, *, menus=None):
+    vpn = machine['vpn']
+    # A newly imported .conf replaces the old keys; otherwise a matching file is kept.
+    if not wireguard_secret_action(vpn, dest):
+        if vpn['wireguard_public_key']:
+            # An earlier attempt may have written the file and failed before adding it.
+            run('git', '-C', str(dest), 'add', 'wireguard.yaml')
+        return
+    env = imported_env(vpn)
+    if env is None:
+        if not os.isatty(0) or not os.isatty(2):
+            raise PreparationError("WireGuard ключовете липсват. Пуснете #maintain в интерактивен терминал.")
+        label = 'Път до WireGuard .conf файла за записания профил:'
+        path = input(label + ' ') if menus is None else menus.text(label).ask()
+        if path is None:
+            raise KeyboardInterrupt
+        env = matching_env(vpn, path)
+    # sops keeps *_unencrypted values readable, so the profile can be checked without the keys.
+    _write_secret(dest, 'wireguard.yaml', {'env': env, 'profile_unencrypted': profile_digest(vpn)})
 
 
 def prepare_rdp_secret(machine, dest, *, menus=None):
     if machine['role'] == 'office' or machine['thin_client']['credentials'] != 'sops' or (dest/'rdp.yaml').exists():
         return
     password = prompt_password('RDP — Windows парола (sops)', minimum=1, menus=menus)
-    recipients = [run('age-keygen', '-y', str(dest/'keys'/f'{name}.age')).stdout.strip() for name in ('host', 'operator')]
-    encrypted = run('sops', '--encrypt', '--age', ','.join(recipients), '--input-type', 'json', '--output-type', 'yaml', '/dev/stdin', input=json.dumps({'password': password})).stdout
-    _write(dest/'rdp.yaml', encrypted)
-    run('git', '-C', str(dest), 'add', 'rdp.yaml')
+    _write_secret(dest, 'rdp.yaml', {'password': password})
 
 
 def prepare(machine, dest, source, generate_passwords=False, update=False, *, catalog=None, menus=None, nixpkgs=None):
@@ -214,12 +282,13 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
         from .system_updates import system_pin
         nixpkgs = system_pin(flake_path.read_text(encoding="utf-8"))
     flake_content = _flake(source, nixpkgs)
-    if m["apps"]["upstream_pins"]:
-        from .upstream import require_upstream_pins
-        require_upstream_pins(source, m["apps"]["upstream_pins"])
+    from .upstream import require_upstream_pins, required_upstream
+    require_upstream_pins(source, required_upstream(m))
     if m["role"] != "thin" and m["apps"]["packages"]:
         from .software import SoftwareCatalog
         (catalog or SoftwareCatalog(source, nixpkgs)).check_packages(m["apps"]["packages"])
+    from .software import require_vpn_support
+    require_vpn_support(source, m["vpn"])
     for command in (("git",) if update else ("git", "age-keygen", "sops", "mkpasswd")):
         if not shutil.which(command):
             raise PreparationError(f"Missing {command}; use nix run .#configure or nix develop.")
@@ -229,6 +298,9 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
             raise PreparationError("Changing the login name needs a separate migration or a new deployment; keys/passwords were not changed.")
         prepare_rustdesk_secret(m, dest, menus=menus)
         prepare_rdp_secret(m, dest, menus=menus)
+        prepare_easytier_secret(m, dest, menus=menus)
+        prepare_tailscale_secret(m, dest, menus=menus)
+        prepare_wireguard_secret(m, dest, menus=menus)
         _write(dest / "machine.toml", dump_machine(m))
         _write(flake_path, flake_content)
         return dest
@@ -268,9 +340,13 @@ generated ones are only in the ignored mode-0600 credentials.json.
 
 Samba server mode requires an additional local SMB password after installation:
 sudo smbpasswd -a {m["user"]["name"]}
-Tailscale sign-in is through Trayscale. ZeroTier networks may need approval in
+Tailscale sign-in is through Trayscale, or with the SOPS-encrypted auth key in
+tailscale.yaml when vpn.tailscale_auth_key is set. ZeroTier networks may need approval in
 their controller; removing an ID from TOML does not leave that network.
-WireGuard secrets belong in runtime NetworkManager profiles, not machine.toml.
+The keys of the declared WireGuard profile are SOPS-encrypted in wireguard.yaml,
+never in machine.toml. Import a new .conf from the VPN menu to replace them.
+The EasyTier network secret is SOPS-encrypted in easytier.yaml. To replace it,
+remove that file and run maintain again.
 
 The helper prepares configuration only. It does not build, format, install,
 enrol VPNs or configure Nextcloud accounts.
@@ -278,6 +354,9 @@ enrol VPNs or configure Nextcloud accounts.
         run("git", "-C", str(dest), "init", "-b", "main")
         prepare_rustdesk_secret(m, dest, menus=menus)
         prepare_rdp_secret(m, dest, menus=menus)
+        prepare_easytier_secret(m, dest, menus=menus)
+        prepare_tailscale_secret(m, dest, menus=menus)
+        prepare_wireguard_secret(m, dest, menus=menus)
         run("git", "-C", str(dest), "add", ".gitignore", ".sops.yaml", ".nix2office.json", "README.md", "machine.toml", "host.nix", "flake.nix", "secrets.yaml")
     except BaseException:
         # Only this newly created, mode-0700 directory is ever removed on failure.
@@ -344,7 +423,15 @@ def summary(m):
     print(f'Клавиатура: US + BG {m["keyboard"]["bulgarian"]}')
     if m["role"] != "thin":
         print(f'Workgroup: {m["sharing"]["workgroup"]} ({m["sharing"]["mode"]})')
-    print('VPN: ' + (', '.join(k for k in ("wireguard", "tailscale", "zerotier") if m["vpn"][k]) or '(няма)'))
+    print('VPN: ' + (', '.join(k for k in ("wireguard", "tailscale", "zerotier", "easytier", "easytier_gui") if m["vpn"][k]) or '(няма)'))
+    if m["vpn"]["wireguard_public_key"]:
+        print(f'WireGuard профил wg-office: {m["vpn"]["wireguard_endpoint"]}; '
+              f'автоматично свързване: {"да" if m["vpn"]["wireguard_autoconnect"] else "не"}')
+    if m["vpn"]["tailscale_auth_key"]:
+        print("Tailscale: първо включване с auth key (изтича)")
+    if m["vpn"]["easytier"]:
+        print(f'EasyTier мрежа: {m["vpn"]["easytier_network"]}; IPv4: {m["vpn"]["easytier_ipv4"] or "DHCP"}; '
+              'peers: ' + (", ".join(m["vpn"]["easytier_peers"]) or "няма"))
     print(f'Bluetooth: {m["devices"]["bluetooth"]}; unfree firmware: {m["devices"]["unfree_firmware"]}')
     access = "всички IPv4 (0.0.0.0/0)" if m['admin']['network'] == "0.0.0.0/0" else m['admin']['network']
     print('Admin SSH: ' + ('включен, само с ключ, от ' + access if m['admin']['ssh_public_key'] else 'ИЗКЛЮЧЕН'))
