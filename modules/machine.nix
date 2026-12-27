@@ -93,6 +93,7 @@ let
     vpn = [
       "wireguard"
       "tailscale"
+      "tailscale_auth_key"
       "zerotier"
       "zerotier_networks"
       "easytier"
@@ -232,6 +233,9 @@ in
     vpn = {
       wireguard = vpn.wireguard or true;
       tailscale = vpn.tailscale or false;
+      tailscaleAuthKey = vpn.tailscale_auth_key or false;
+      tailscaleSopsFile =
+        if vpn.tailscale_auth_key or false then dirOf file + "/tailscale.yaml" else null;
       zerotier = vpn.zerotier or false;
       zerotierNetworks = vpn.zerotier_networks or [ ];
       easytier = vpn.easytier or false;

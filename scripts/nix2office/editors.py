@@ -204,6 +204,9 @@ def edit_vpn(machine, q):
         )]
         if vpn["zerotier"]:
             rows.append(Section("zerotier_networks", "ZeroTier мрежи", ", ".join(vpn["zerotier_networks"])))
+        if vpn["tailscale"]:
+            rows.insert(2, Section("tailscale_auth_key", "Tailscale auth key",
+                                   YES_NO[vpn["tailscale_auth_key"]] + " · само за първото включване, изтича"))
         rows.append(Section("easytier", "EasyTier услуга", YES_NO[vpn["easytier"]]))
         if vpn["easytier"]:
             rows.extend([
@@ -218,7 +221,7 @@ def edit_vpn(machine, q):
         if focus is None:
             return
         label = next(row.label for row in rows if row.key == focus)
-        if focus in ("wireguard", "tailscale", "zerotier", "easytier", "easytier_gui"):
+        if focus in ("wireguard", "tailscale", "tailscale_auth_key", "zerotier", "easytier", "easytier_gui"):
             value = choice(q, label, YES_NO, vpn[focus])
             if value is None or value == vpn[focus]:
                 continue
@@ -230,6 +233,8 @@ def edit_vpn(machine, q):
                                  default=False).ask():
                     continue
                 vpn["zerotier_networks"] = []
+            if focus == "tailscale" and not value:
+                vpn["tailscale_auth_key"] = False
             vpn[focus] = value
         else:
             prompts = {"easytier_peers": "Peers, разделени с интервал (напр. tcp://vpn.example.com:11010)",

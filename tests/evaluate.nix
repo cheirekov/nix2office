@@ -179,6 +179,8 @@ let
                 # Cover deployments converted from Office that still request an SMB server.
                 sharing.mode = lib.mkForce (if variant.services || thin then "both" else "client");
                 vpn.tailscale = lib.mkForce variant.services;
+                vpn.tailscaleAuthKey = lib.mkForce variant.services;
+                vpn.tailscaleAuthKeyFile = lib.mkForce "/run/secrets/tailscale";
                 vpn.zerotier = lib.mkForce variant.services;
                 vpn.zerotierNetworks = lib.mkForce (lib.optional variant.services "0123456789abcdef");
                 vpn.easytier = lib.mkForce variant.services;
@@ -308,6 +310,10 @@ let
       lib.hasInfix "ip saddr 0.0.0.0/0 tcp dport 21118 accept" c.networking.firewall.extraInputRules
       == variant.services;
     assert c.services.tailscale.enable == variant.services;
+    assert c.services.tailscale.authKeyFile == (if variant.services then "/run/secrets/tailscale" else null);
+    assert
+      !variant.services
+      || builtins.elem "--operator=maria" c.services.tailscale.extraUpFlags;
     assert c.services.zerotierone.enable == variant.services;
     assert (builtins.hasAttr "easytier" c.systemd.services) == variant.services;
     assert

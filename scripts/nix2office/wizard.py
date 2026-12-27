@@ -243,6 +243,9 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
         ]))
         for name in ("wireguard", "tailscale", "zerotier", "easytier", "easytier_gui"):
             m["vpn"][name] = name in enabled
+        m["vpn"]["tailscale_auth_key"] = m["vpn"]["tailscale"] and ask(q.confirm(
+            "Tailscale: първо включване с auth key? Ключът изтича. Без него входът е през Trayscale.",
+            default=m["vpn"]["tailscale_auth_key"]))
         if not m["vpn"]["easytier"]:
             m["vpn"].update(easytier_network="", easytier_peers=[], easytier_ipv4="")
         else:

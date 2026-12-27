@@ -21,6 +21,10 @@ RELEASE_VERSION = r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2}"
 PACKAGE_ATTR = r"[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*"
 KIOSK_CLIENTS = json.loads(Path(__file__).with_name("kiosk-clients.json").read_text())
 
+# Written to machine.toml only when set; older pinned revisions reject unknown keys.
+OPTIONAL_VPN_KEYS = ("tailscale_auth_key", "easytier", "easytier_gui", "easytier_network",
+                     "easytier_peers", "easytier_ipv4")
+
 DEFAULTS = {
     "version": 1,
     "hostname": "office-pc",
@@ -39,7 +43,7 @@ DEFAULTS = {
     "apps": {"browser": "firefox-esr", "office": "libreoffice", "pdf_editor": "pdfarranger", "nextcloud": True, "artcraft": False, "extra": [], "packages": [], "upstream_pins": {}},
     "keyboard": {"bulgarian": "phonetic"},
     "sharing": {"mode": "client", "workgroup": "WORKGROUP", "folder": "Shared", "network": "0.0.0.0/0", "read_only": False},
-    "vpn": {"wireguard": True, "tailscale": False, "zerotier": False, "zerotier_networks": [],
+    "vpn": {"wireguard": True, "tailscale": False, "tailscale_auth_key": False, "zerotier": False, "zerotier_networks": [],
             "easytier": False, "easytier_gui": False, "easytier_network": "", "easytier_peers": [], "easytier_ipv4": ""},
     "admin": {"network": "0.0.0.0/0", "ssh_public_key": ""},
     "hardware": {"cpu": "", "cpu_vendor": "unknown", "cpu_family": 0, "cpu_model": 0, "cpu_max_mhz": 0,
@@ -302,7 +306,7 @@ def validate_machine(raw):
     validate_public_key(m["admin"]["ssh_public_key"])
     for field, value in (("boot_splash", m["boot_splash"]), ("apps.nextcloud", m["apps"]["nextcloud"]), ("apps.artcraft", m["apps"]["artcraft"]),
                          ("sharing.read_only", sharing["read_only"]),
-                         *(("vpn." + k, m["vpn"][k]) for k in ("wireguard", "tailscale", "zerotier", "easytier", "easytier_gui"))):
+                         *(("vpn." + k, m["vpn"][k]) for k in ("wireguard", "tailscale", "tailscale_auth_key", "zerotier", "easytier", "easytier_gui"))):
         if type(value) is not bool:
             raise ConfigError(f"{field}: expected true or false.")
     networks = m["vpn"]["zerotier_networks"]
@@ -311,6 +315,8 @@ def validate_machine(raw):
     if networks and not m["vpn"]["zerotier"]:
         raise ConfigError("Enable vpn.zerotier before supplying its network IDs.")
     validate_easytier(m["vpn"])
+    if m["vpn"]["tailscale_auth_key"] and not m["vpn"]["tailscale"]:
+        raise ConfigError("Включи vpn.tailscale, преди да задаваш vpn.tailscale_auth_key.")
     for key, value in m["devices"].items():
         if type(value) is not bool:
             raise ConfigError(f"devices.{key}: expected true or false.")
@@ -466,7 +472,7 @@ def dump_machine(machine):
             if section == "apps" and key in ("packages", "upstream_pins") and not value:
                 continue
             # Older pinned revisions reject unknown keys.
-            if section == "vpn" and key.startswith("easytier") and not value:
+            if section == "vpn" and key in OPTIONAL_VPN_KEYS and not value:
                 continue
             if section == "thin_client" and key in ("kep_provider", "usb_storage", "allow_other_account", "allow_personal_connections", "aws_workspaces", "native_clients") and not value:
                 continue

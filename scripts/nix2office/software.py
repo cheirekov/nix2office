@@ -5,11 +5,13 @@ import re
 import subprocess
 from urllib.parse import urlencode
 
-from .config import CATALOG, PACKAGE_ATTR, ConfigError, managed_app_route
+from .config import CATALOG, PACKAGE_ATTR, ConfigError, managed_app_route, toml_value
 from .tui import Section, choose_section
 
 
 NIX = ["nix", "--option", "builders", ""]
+# machine.toml key -> module option, for settings added after the first release.
+VPN_CAPABILITIES = {"tailscale_auth_key": "tailscaleAuthKey"}
 BUILD_HEADING = re.compile(r"(?:this derivation|these \d+ derivations) will be built:")
 PACKAGE_INFO = """
   attr:
@@ -101,6 +103,28 @@ def supports_packages(source):
         accepted = builtins.tryEval ((project.lib.machineModule file {{ lib = {{}}; }}).nix2office.apps.packages or [] == ["hello"]);
       in accepted.success && accepted.value
     '''])
+
+
+def require_vpn_support(source, vpn):
+    # Refuse a revision whose machine adapter does not know the selected VPN settings.
+    fields = {key: option for key, option in VPN_CAPABILITIES.items() if vpn.get(key)}
+    if not fields:
+        return
+    table = "".join(f"{key} = {toml_value(vpn[key])}\n" for key in fields)
+    checks = " && ".join(f"(module.nix2office.vpn.{option} or null) == sample.vpn.{key}"
+                         for key, option in fields.items())
+    if not nix_json(["eval", "--impure", "--json", "--expr", f'''
+      let
+        project = builtins.getFlake {json.dumps(source)};
+        file = builtins.toFile "vpn-capability.toml" {json.dumps("[vpn]" + chr(10) + table)};
+        sample = builtins.fromTOML (builtins.readFile file);
+        accepted = builtins.tryEval (
+          let module = project.lib.machineModule file {{ lib = {{}}; }}; in {checks});
+      in accepted.success && accepted.value
+    ''']):
+        raise ConfigError("Избраната ревизия на Nix2office не приема настройките "
+                          + ", ".join(f"vpn.{key}" for key in fields)
+                          + ". Избери по-нова ревизия от „Обновяване“.")
 
 
 class SoftwareCatalog:

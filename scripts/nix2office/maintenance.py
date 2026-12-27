@@ -15,17 +15,18 @@ from time import monotonic
 import tomllib
 
 from .config import (
-    ConfigError, as_recorded, enable_standard_extras, load_machine, missing_standard_extras,
+    OPTIONAL_VPN_KEYS, ConfigError, as_recorded, enable_standard_extras, load_machine, missing_standard_extras,
     toml_value, validate_machine,
 )
 from .deployment import (
     PreparationError, _write, allow_unfree, check_destination, pinned_source, prepare,
-    prepare_easytier_secret, prepare_rdp_secret, prepare_rustdesk_secret, summary,
+    prepare_easytier_secret, prepare_rdp_secret, prepare_rustdesk_secret,
+    prepare_tailscale_secret, summary,
 )
 from .editors import edit_applications, edit_desktop, edit_files, edit_hardware, files_summary
 from .revisions import Revision, UpdateCheck, checked_update, pick_explicit_revision, revision_report, source_sha
-from .software import (SoftwareCatalog, choose_software, missing_builds, package_delta, show_package_changes,
-                       supports_packages)
+from .software import (SoftwareCatalog, choose_software, missing_builds, package_delta, require_vpn_support,
+                       show_package_changes, supports_packages)
 from .ssh_keys import agent_keys, fingerprint
 from .thin_client import edit_connections
 from .tui import Section, TerminalMenus, choose_section, copy_with_progress, dashboard_session, plain_output, transfer_size
@@ -43,7 +44,7 @@ EDITABLE = {
     "devices": ("bluetooth", "unfree_firmware"),
     "performance": ("cpu_governor",),
     "sharing": ("mode", "workgroup", "folder", "network", "read_only"),
-    "vpn": ("wireguard", "tailscale", "zerotier", "zerotier_networks",
+    "vpn": ("wireguard", "tailscale", "tailscale_auth_key", "zerotier", "zerotier_networks",
             "easytier", "easytier_gui", "easytier_network", "easytier_peers", "easytier_ipv4"),
     "thin_client": ("profiles", "portals", "credentials", "redirect", "kep_provider", "usb_storage",
                     "allow_other_account", "allow_personal_connections", "fullscreen",
@@ -144,7 +145,7 @@ def render_machine(original, changes):
             del table["packages"]
         if section == "vpn":
             for key, value in fields.items():
-                if key.startswith("easytier") and not value:
+                if key in OPTIONAL_VPN_KEYS and not value:
                     del table[key]
         pattern = rf"^\[{section}\][ \t]*(?:\#[^\n]*)?\n(.*?)(?=^\[|\Z)"
         match = re.search(pattern, updated, flags=re.M | re.S)
@@ -190,7 +191,7 @@ def write_standard_extras(deployment):
 
 
 def review(before, after, source, selected_source, catalog, lock_path, new_rustdesk_secret, new_rdp_secret=False, *,
-           adds_unfree=False, new_easytier_secret=False):
+           adds_unfree=False, new_easytier_secret=False, new_tailscale_secret=False):
     changes = {}
     if after["role"] != "thin":
         print("Приложения за добавяне, премахване и обновяване")
@@ -224,6 +225,8 @@ def review(before, after, source, selected_source, catalog, lock_path, new_rustd
         print("  rdp.yaml: създаване на криптирана RDP парола")
     if new_easytier_secret:
         print("  easytier.yaml: създаване на криптирана тайна на EasyTier мрежата")
+    if new_tailscale_secret:
+        print("  tailscale.yaml: създаване на криптиран Tailscale auth key")
     if not changes and selected_source == source and not adds_unfree:
         print("  Няма промени в конфигурацията.")
     return changes
@@ -475,6 +478,7 @@ def edit(deployment, revision):
                         capabilities[candidate] = supports_packages(candidate)
                     if not capabilities[candidate]:
                         raise ConfigError("Избери ревизия с поддръжка на apps.packages от „Обновяване“.")
+                require_vpn_support(candidate, machine["vpn"])
                 new_secret = (before["remote_support"]["mode"] != "unattended"
                               and machine["remote_support"]["mode"] == "unattended"
                               and not (deployment / "rustdesk.yaml").exists())
@@ -482,6 +486,8 @@ def edit(deployment, revision):
                 rdp_secret_exists = (deployment / "rdp.yaml").is_file()
                 new_rdp_secret = uses_rdp_secret and not rdp_secret_exists
                 new_easytier_secret = machine["vpn"]["easytier"] and not (deployment / "easytier.yaml").exists()
+                new_tailscale_secret = (machine["vpn"]["tailscale_auth_key"]
+                                        and not (deployment / "tailscale.yaml").exists())
                 if (uses_rdp_secret and (new_rdp_secret or before["thin_client"]["credentials"] != "sops")
                         and 'sops.secrets.rdp-password' not in original_flake):
                     raise ConfigError("Този deployment flake няма RDP интеграция със SOPS. Запази интерактивен вход.")
@@ -512,7 +518,8 @@ def edit(deployment, revision):
                         print(build_note + "\n")
                     changes = review(before, machine, source, candidate, catalog,
                                      deployment / "flake.lock", new_secret, new_rdp_secret,
-                                     adds_unfree=adds_unfree, new_easytier_secret=new_easytier_secret)
+                                     adds_unfree=adds_unfree, new_easytier_secret=new_easytier_secret,
+                                     new_tailscale_secret=new_tailscale_secret)
                 new_destinations = reused_rdp_destinations(before, machine, rdp_secret_exists)
                 if new_destinations:
                     report.write("\nНови получатели на съществуващата RDP парола:\n")
@@ -554,6 +561,8 @@ def edit(deployment, revision):
         prepare_rdp_secret(machine, deployment, menus=q)
     if new_easytier_secret:
         prepare_easytier_secret(machine, deployment, menus=q)
+    if new_tailscale_secret:
+        prepare_tailscale_secret(machine, deployment, menus=q)
     updated_flake = original_flake
     if selected_source != source:
         start, end = source_line.span(2)

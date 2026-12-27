@@ -203,34 +203,41 @@ def _host(user):
 '''.replace("INITIAL_USER", json.dumps(user))
 
 
+def _write_secret(dest, filename, values):
+    """Encrypt for the host and operator keys and add the file to the private flake."""
+    recipients = [run('age-keygen', '-y', str(dest/'keys'/f'{name}.age')).stdout.strip() for name in ('host', 'operator')]
+    encrypted = run('sops', '--encrypt', '--age', ','.join(recipients), '--input-type', 'json', '--output-type', 'yaml',
+                    '/dev/stdin', input=json.dumps(values)).stdout
+    _write(dest/filename, encrypted)
+    run('git', '-C', str(dest), 'add', filename)
+
+
 def prepare_rustdesk_secret(machine, dest, *, menus=None):
     if machine['remote_support']['mode'] != 'unattended' or (dest/'rustdesk.yaml').exists():
         return
     password = prompt_password('RustDesk — постоянна парола, 12–128 знака', minimum=12, maximum=128, menus=menus)
-    recipients = [run('age-keygen', '-y', str(dest/'keys'/f'{name}.age')).stdout.strip() for name in ('host', 'operator')]
-    encrypted = run('sops', '--encrypt', '--age', ','.join(recipients), '--input-type', 'json', '--output-type', 'yaml', '/dev/stdin', input=json.dumps({'password': password})).stdout
-    _write(dest/'rustdesk.yaml', encrypted)
-    run('git', '-C', str(dest), 'add', 'rustdesk.yaml')
+    _write_secret(dest, 'rustdesk.yaml', {'password': password})
 
 
 def prepare_easytier_secret(machine, dest, *, menus=None):
     if not machine['vpn']['easytier'] or (dest/'easytier.yaml').exists():
         return
     password = prompt_password('EasyTier — тайна на мрежата (network secret)', minimum=1, menus=menus)
-    recipients = [run('age-keygen', '-y', str(dest/'keys'/f'{name}.age')).stdout.strip() for name in ('host', 'operator')]
-    encrypted = run('sops', '--encrypt', '--age', ','.join(recipients), '--input-type', 'json', '--output-type', 'yaml', '/dev/stdin', input=json.dumps({'secret': password})).stdout
-    _write(dest/'easytier.yaml', encrypted)
-    run('git', '-C', str(dest), 'add', 'easytier.yaml')
+    _write_secret(dest, 'easytier.yaml', {'secret': password})
+
+
+def prepare_tailscale_secret(machine, dest, *, menus=None):
+    if not machine['vpn']['tailscale_auth_key'] or (dest/'tailscale.yaml').exists():
+        return
+    key = prompt_password('Tailscale — auth key за първото включване (изтича)', minimum=1, menus=menus)
+    _write_secret(dest, 'tailscale.yaml', {'auth-key': key})
 
 
 def prepare_rdp_secret(machine, dest, *, menus=None):
     if machine['role'] == 'office' or machine['thin_client']['credentials'] != 'sops' or (dest/'rdp.yaml').exists():
         return
     password = prompt_password('RDP — Windows парола (sops)', minimum=1, menus=menus)
-    recipients = [run('age-keygen', '-y', str(dest/'keys'/f'{name}.age')).stdout.strip() for name in ('host', 'operator')]
-    encrypted = run('sops', '--encrypt', '--age', ','.join(recipients), '--input-type', 'json', '--output-type', 'yaml', '/dev/stdin', input=json.dumps({'password': password})).stdout
-    _write(dest/'rdp.yaml', encrypted)
-    run('git', '-C', str(dest), 'add', 'rdp.yaml')
+    _write_secret(dest, 'rdp.yaml', {'password': password})
 
 
 def prepare(machine, dest, source, generate_passwords=False, update=False, *, catalog=None, menus=None, nixpkgs=None):
@@ -246,6 +253,8 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
     if m["role"] != "thin" and m["apps"]["packages"]:
         from .software import SoftwareCatalog
         (catalog or SoftwareCatalog(source, nixpkgs)).check_packages(m["apps"]["packages"])
+    from .software import require_vpn_support
+    require_vpn_support(source, m["vpn"])
     for command in (("git",) if update else ("git", "age-keygen", "sops", "mkpasswd")):
         if not shutil.which(command):
             raise PreparationError(f"Missing {command}; use nix run .#configure or nix develop.")
@@ -256,6 +265,7 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
         prepare_rustdesk_secret(m, dest, menus=menus)
         prepare_rdp_secret(m, dest, menus=menus)
         prepare_easytier_secret(m, dest, menus=menus)
+        prepare_tailscale_secret(m, dest, menus=menus)
         _write(dest / "machine.toml", dump_machine(m))
         _write(flake_path, flake_content)
         return dest
@@ -295,7 +305,8 @@ generated ones are only in the ignored mode-0600 credentials.json.
 
 Samba server mode requires an additional local SMB password after installation:
 sudo smbpasswd -a {m["user"]["name"]}
-Tailscale sign-in is through Trayscale. ZeroTier networks may need approval in
+Tailscale sign-in is through Trayscale, or with the SOPS-encrypted auth key in
+tailscale.yaml when vpn.tailscale_auth_key is set. ZeroTier networks may need approval in
 their controller; removing an ID from TOML does not leave that network.
 WireGuard secrets belong in runtime NetworkManager profiles, not machine.toml.
 The EasyTier network secret is SOPS-encrypted in easytier.yaml. To replace it,
@@ -308,6 +319,7 @@ enrol VPNs or configure Nextcloud accounts.
         prepare_rustdesk_secret(m, dest, menus=menus)
         prepare_rdp_secret(m, dest, menus=menus)
         prepare_easytier_secret(m, dest, menus=menus)
+        prepare_tailscale_secret(m, dest, menus=menus)
         run("git", "-C", str(dest), "add", ".gitignore", ".sops.yaml", ".nix2office.json", "README.md", "machine.toml", "host.nix", "flake.nix", "secrets.yaml")
     except BaseException:
         # Only this newly created, mode-0700 directory is ever removed on failure.
@@ -375,6 +387,8 @@ def summary(m):
     if m["role"] != "thin":
         print(f'Workgroup: {m["sharing"]["workgroup"]} ({m["sharing"]["mode"]})')
     print('VPN: ' + (', '.join(k for k in ("wireguard", "tailscale", "zerotier", "easytier", "easytier_gui") if m["vpn"][k]) or '(няма)'))
+    if m["vpn"]["tailscale_auth_key"]:
+        print("Tailscale: първо включване с auth key (изтича)")
     if m["vpn"]["easytier"]:
         print(f'EasyTier мрежа: {m["vpn"]["easytier_network"]}; IPv4: {m["vpn"]["easytier_ipv4"] or "DHCP"}; '
               'peers: ' + (", ".join(m["vpn"]["easytier_peers"]) or "няма"))

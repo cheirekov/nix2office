@@ -133,11 +133,31 @@ in
         }
         {
           assertion =
+            !cfg.vpn.tailscaleAuthKey || (cfg.vpn.tailscale && cfg.vpn.tailscaleAuthKeyFile != null);
+          message = "A Tailscale auth key needs nix2office.vpn.tailscale and the key file.";
+        }
+        {
+          assertion =
             !cfg.vpn.easytier || (cfg.vpn.easytierNetwork != "" && cfg.vpn.easytierSecretFile != null);
           message = "EasyTier needs nix2office.vpn.easytierNetwork and a network secret.";
         }
       ];
     }
+    (lib.mkIf (cfg.vpn.tailscale && cfg.vpn.tailscaleAuthKey && cfg.vpn.tailscaleSopsFile != null) {
+      sops.secrets.tailscale-auth-key = {
+        sopsFile = cfg.vpn.tailscaleSopsFile;
+        key = "auth-key";
+        restartUnits = [ "tailscaled-autoconnect.service" ];
+      };
+      nix2office.vpn.tailscaleAuthKeyFile = lib.mkDefault config.sops.secrets.tailscale-auth-key.path;
+    })
+    (lib.mkIf (cfg.vpn.tailscale && cfg.vpn.tailscaleAuthKey && cfg.vpn.tailscaleAuthKeyFile != null) {
+      services.tailscale = {
+        authKeyFile = cfg.vpn.tailscaleAuthKeyFile;
+        # tailscaled-set already stores an operator; `tailscale up` must repeat it.
+        extraUpFlags = [ "--operator=${cfg.user.name}" ];
+      };
+    })
     (lib.mkIf (cfg.vpn.easytier && cfg.vpn.easytierSopsFile != null) {
       sops.secrets.easytier-network-secret = {
         sopsFile = cfg.vpn.easytierSopsFile;

@@ -113,6 +113,21 @@ in
       default = false;
       description = "Enable Tailscale and its Trayscale desktop interface; sign-in remains interactive.";
     };
+    tailscaleAuthKey = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Join with an auth key on first start instead of the interactive sign-in.";
+    };
+    tailscaleSopsFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      description = "SOPS file holding the Tailscale auth key under the key auth-key.";
+    };
+    tailscaleAuthKeyFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Runtime path of the Tailscale auth key.";
+    };
     zerotier = mkOption {
       type = types.bool;
       default = false;
