@@ -242,7 +242,7 @@ in
     bootSplash.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Show a Plymouth spinner instead of verbose boot messages.";
+      description = "Show the graphical Plymouth theme during boot.";
     };
     adminAuthorizedKeys = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -292,7 +292,10 @@ in
     system.stateVersion = lib.mkDefault "26.05";
     boot.plymouth = {
       enable = cfg.bootSplash.enable;
-      theme = lib.mkDefault "spinner";
+      theme = lib.mkDefault "nix2office";
+      themePackages = lib.optional (config.boot.plymouth.theme == "nix2office") (
+        import ../packages/plymouth { inherit pkgs; }
+      );
     };
     boot.kernelParams = lib.optionals cfg.bootSplash.enable [
       "quiet"

@@ -1,0 +1,71 @@
+# Fit the full embroidery vertically and keep the logo round on older 4:3 panels.
+Window.SetBackgroundTopColor(0.01, 0.03, 0.10);
+Window.SetBackgroundBottomColor(0.01, 0.03, 0.10);
+height = Window.GetHeight();
+scale = height / 720;
+width = Math.Int(1280 * scale);
+left = Window.GetX() + (Window.GetWidth() - width) / 2;
+top = Window.GetY();
+scene = Sprite(Image("rodopi.png").Scale(width, height));
+scene.SetPosition(left, top, -10);
+
+fun ornament(file, x, y) {
+    image = Image(file);
+    scaled = image.Scale(Math.Int(image.GetWidth() * scale), Math.Int(image.GetHeight() * scale));
+    sprite = Sprite(scaled);
+    sprite.SetPosition(left + x * scale - scaled.GetWidth() / 2, top + y * scale, 1);
+    return sprite;
+}
+
+for (i = 0; i < 5; i++)
+    diamonds[i] = ornament("diamond.png", 640 + (i - 2) * 27, 610);
+stars[0] = ornament("star.png", 410, 133);
+stars[1] = ornament("star.png", 867, 103);
+stars[2] = ornament("star.png", 351, 218);
+stars[3] = ornament("star.png", 952, 254);
+stars[4] = ornament("star.png", 504, 76);
+stars[5] = ornament("star.png", 747, 255);
+
+phase = 0;
+fun pulse(angle) {
+    brightness = (1 + Math.Cos(angle)) / 2;
+    return brightness * brightness * brightness * brightness;
+}
+
+fun refresh() {
+    global.phase += 0.063;
+    for (i = 0; i < 5; i++) {
+        wave = Math.Cos(phase - i * 0.8);
+        diamonds[i].SetY(top + (610 - 5 * wave) * scale);
+        diamonds[i].SetOpacity(0.2 + 0.8 * pulse(phase - i * 0.8));
+    }
+    for (i = 0; i < 6; i++)
+        stars[i].SetOpacity(pulse(phase / 2 + i));
+}
+Plymouth.SetRefreshFunction(refresh);
+
+# Leave room for password prompts and system messages above the bottom border.
+prompt = Sprite();
+fun show_prompt(text) {
+    image = Image.Text(text, 1, 1, 1);
+    prompt.SetImage(image);
+    prompt.SetPosition(left + (width - image.GetWidth()) / 2, top + 0.81 * height, 5);
+    prompt.SetOpacity(1);
+}
+fun password(text, count) {
+    mask = "";
+    for (i = 0; i < count; i++)
+        mask += "*";
+    show_prompt(text + "  " + mask);
+}
+fun normal() {
+    prompt.SetOpacity(0);
+}
+fun question(text, answer) {
+    show_prompt(text + "  " + answer);
+}
+Plymouth.SetDisplayPasswordFunction(password);
+Plymouth.SetDisplayQuestionFunction(question);
+Plymouth.SetDisplayNormalFunction(normal);
+Plymouth.SetDisplayMessageFunction(show_prompt);
+Plymouth.SetHideMessageFunction(normal);

@@ -81,10 +81,7 @@ in
       documents = "${config.home.homeDirectory}/Documents";
       download = "${config.home.homeDirectory}/Downloads";
     };
-    home.packages = [
-      pkgs.greybird
-      pkgs.adwaita-icon-theme
-    ];
+    home.packages = [ pkgs.greybird ];
     gtk = {
       enable = true;
       theme = {
@@ -92,8 +89,8 @@ in
         package = pkgs.greybird;
       };
       iconTheme = {
-        name = "Adwaita";
-        package = pkgs.adwaita-icon-theme;
+        name = "elementary-xfce";
+        package = pkgs.elementary-xfce-icon-theme;
       };
       font = {
         name = "DejaVu Sans";
@@ -104,7 +101,7 @@ in
     xfconf.settings = {
       xsettings = {
         "Net/ThemeName" = "Greybird";
-        "Net/IconThemeName" = "Adwaita";
+        "Net/IconThemeName" = config.gtk.iconTheme.name;
         "Gtk/FontName" = "DejaVu Sans 10";
       };
       xfwm4 = {
