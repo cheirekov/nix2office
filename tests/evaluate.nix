@@ -179,6 +179,17 @@ let
                 # Cover deployments converted from Office that still request an SMB server.
                 sharing.mode = lib.mkForce (if variant.services || thin then "both" else "client");
                 vpn.tailscale = lib.mkForce variant.services;
+                vpn.wireguardPublicKey = lib.mkForce (
+                  lib.optionalString variant.services "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+                );
+                vpn.wireguardEndpoint = lib.mkForce "vpn.example.org:51820";
+                vpn.wireguardAddresses = lib.mkForce [ "10.9.0.2/32" ];
+                vpn.wireguardAllowedIps = lib.mkForce [ "10.9.0.0/24" ];
+                vpn.wireguardDns = lib.mkForce [
+                  "10.9.0.1"
+                  "office.example"
+                ];
+                vpn.wireguardEnvironmentFile = lib.mkForce "/run/secrets/wireguard";
                 vpn.tailscaleAuthKey = lib.mkForce variant.services;
                 vpn.tailscaleAuthKeyFile = lib.mkForce "/run/secrets/tailscale";
                 vpn.zerotier = lib.mkForce variant.services;
@@ -310,6 +321,22 @@ let
       lib.hasInfix "ip saddr 0.0.0.0/0 tcp dport 21118 accept" c.networking.firewall.extraInputRules
       == variant.services;
     assert c.services.tailscale.enable == variant.services;
+    assert
+      (builtins.hasAttr "wg-office" c.networking.networkmanager.ensureProfiles.profiles)
+      == variant.services;
+    assert
+      !variant.services
+      || (
+        let
+          wg = c.networking.networkmanager.ensureProfiles.profiles.wg-office;
+        in
+        wg.wireguard.private-key == "$WG_PRIVATE_KEY"
+        && wg.connection.autoconnect == false
+        && wg.ipv4.address1 == "10.9.0.2/32"
+        && wg.ipv4.dns == "10.9.0.1;"
+        && wg.ipv4.dns-search == "office.example;"
+        && wg.ipv6.method == "disabled"
+      );
     assert c.services.tailscale.authKeyFile == (if variant.services then "/run/secrets/tailscale" else null);
     assert
       !variant.services

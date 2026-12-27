@@ -5,6 +5,7 @@ from .config import ConfigError, DEFAULTS, validate_machine
 from .remote_support import edit as edit_remote_support
 from .software import package_delta
 from .tui import Section, choose_section
+from .wireguard import conf_check, import_profile, remove_profile
 
 
 BROWSERS = {
@@ -195,6 +196,23 @@ def vpn_summary(vpn):
     return ", ".join(names) or "Изключени"
 
 
+def edit_wireguard_profile(vpn, q):
+    if vpn["wireguard_public_key"]:
+        action = choice(q, "WireGuard профил", {"import": "Замени от .conf файл",
+                                                "remove": "Премахни профила"}, "import")
+        if action == "remove":
+            remove_profile(vpn)
+        if action != "import":
+            return
+    path = q.text("Път до WireGuard .conf файла", validate=conf_check).ask()
+    if not path:
+        return
+    try:
+        import_profile(vpn, path)
+    except ConfigError as error:
+        q.notice(str(error))
+
+
 def edit_vpn(machine, q):
     vpn = machine["vpn"]
     focus = None
@@ -207,6 +225,13 @@ def edit_vpn(machine, q):
         if vpn["tailscale"]:
             rows.insert(2, Section("tailscale_auth_key", "Tailscale auth key",
                                    YES_NO[vpn["tailscale_auth_key"]] + " · само за първото включване, изтича"))
+        profile = [Section("wireguard_profile", "WireGuard профил wg-office",
+                           vpn["wireguard_endpoint"] or "Няма · импорт от .conf файл")]
+        if vpn["wireguard_public_key"]:
+            profile.append(Section("wireguard_autoconnect", "WireGuard автоматично свързване",
+                                   YES_NO[vpn["wireguard_autoconnect"]]))
+        if vpn["wireguard"]:
+            rows[1:1] = profile
         rows.append(Section("easytier", "EasyTier услуга", YES_NO[vpn["easytier"]]))
         if vpn["easytier"]:
             rows.extend([
@@ -221,7 +246,10 @@ def edit_vpn(machine, q):
         if focus is None:
             return
         label = next(row.label for row in rows if row.key == focus)
-        if focus in ("wireguard", "tailscale", "tailscale_auth_key", "zerotier", "easytier", "easytier_gui"):
+        if focus == "wireguard_profile":
+            edit_wireguard_profile(vpn, q)
+        elif focus in ("wireguard", "wireguard_autoconnect", "tailscale", "tailscale_auth_key", "zerotier",
+                       "easytier", "easytier_gui"):
             value = choice(q, label, YES_NO, vpn[focus])
             if value is None or value == vpn[focus]:
                 continue
@@ -233,6 +261,11 @@ def edit_vpn(machine, q):
                                  default=False).ask():
                     continue
                 vpn["zerotier_networks"] = []
+            if focus == "wireguard" and not value and vpn["wireguard_public_key"]:
+                if not q.confirm("Изключи WireGuard и махни записания профил от конфигурацията?",
+                                 default=False).ask():
+                    continue
+                remove_profile(vpn)
             if focus == "tailscale" and not value:
                 vpn["tailscale_auth_key"] = False
             vpn[focus] = value

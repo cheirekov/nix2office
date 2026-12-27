@@ -108,6 +108,61 @@ in
       default = true;
       description = "Offer WireGuard tools; connection profiles are imported into NetworkManager.";
     };
+    wireguardAddresses = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Addresses of the wg-office interface with prefix.";
+    };
+    wireguardDns = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "DNS servers and search domains of the profile.";
+    };
+    wireguardMtu = mkOption {
+      type = types.ints.unsigned;
+      default = 0;
+      description = "MTU; 0 keeps the automatic value.";
+    };
+    wireguardPublicKey = mkOption {
+      type = types.str;
+      default = "";
+      description = "Public key of the single peer; empty declares no profile.";
+    };
+    wireguardEndpoint = mkOption {
+      type = types.str;
+      default = "";
+      description = "Peer endpoint as host:port.";
+    };
+    wireguardAllowedIps = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "Networks routed to the peer.";
+    };
+    wireguardKeepalive = mkOption {
+      type = types.ints.unsigned;
+      default = 0;
+      description = "Persistent keepalive in seconds; 0 disables it.";
+    };
+    wireguardAutoconnect = mkOption {
+      type = types.bool;
+      default = false;
+      description = "Connect without the user's action.";
+    };
+    wireguardPresharedKey = mkOption {
+      type = types.bool;
+      default = false;
+      description = "The environment file also holds WG_PRESHARED_KEY.";
+    };
+    wireguardSopsFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      description = "SOPS file holding the WireGuard key environment under the key env.";
+    };
+    wireguardEnvironmentFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "Runtime path of the WireGuard key environment file.";
+    };
     tailscale = mkOption {
       type = types.bool;
       default = false;

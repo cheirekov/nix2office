@@ -11,6 +11,7 @@ import subprocess
 from urllib.parse import parse_qs, urlparse
 
 from .config import ConfigError, KEP_PROVIDERS, KIOSK_CLIENTS, dump_machine, kiosk_client_names, load_machine, validate_machine
+from .wireguard import imported_env, matching_env
 
 
 class PreparationError(RuntimeError):
@@ -233,6 +234,25 @@ def prepare_tailscale_secret(machine, dest, *, menus=None):
     _write_secret(dest, 'tailscale.yaml', {'auth-key': key})
 
 
+def prepare_wireguard_secret(machine, dest, *, menus=None):
+    vpn = machine['vpn']
+    if not vpn['wireguard_public_key']:
+        return
+    env = imported_env(vpn)
+    # A newly imported .conf replaces the old keys; otherwise an existing file is kept.
+    if env is None:
+        if (dest/'wireguard.yaml').exists():
+            return
+        if not os.isatty(0) or not os.isatty(2):
+            raise PreparationError("WireGuard ключовете липсват. Пуснете #maintain в интерактивен терминал.")
+        label = 'Път до WireGuard .conf файла за записания профил:'
+        path = input(label + ' ') if menus is None else menus.text(label).ask()
+        if path is None:
+            raise KeyboardInterrupt
+        env = matching_env(vpn, path)
+    _write_secret(dest, 'wireguard.yaml', {'env': env})
+
+
 def prepare_rdp_secret(machine, dest, *, menus=None):
     if machine['role'] == 'office' or machine['thin_client']['credentials'] != 'sops' or (dest/'rdp.yaml').exists():
         return
@@ -266,6 +286,7 @@ def prepare(machine, dest, source, generate_passwords=False, update=False, *, ca
         prepare_rdp_secret(m, dest, menus=menus)
         prepare_easytier_secret(m, dest, menus=menus)
         prepare_tailscale_secret(m, dest, menus=menus)
+        prepare_wireguard_secret(m, dest, menus=menus)
         _write(dest / "machine.toml", dump_machine(m))
         _write(flake_path, flake_content)
         return dest
@@ -308,7 +329,8 @@ sudo smbpasswd -a {m["user"]["name"]}
 Tailscale sign-in is through Trayscale, or with the SOPS-encrypted auth key in
 tailscale.yaml when vpn.tailscale_auth_key is set. ZeroTier networks may need approval in
 their controller; removing an ID from TOML does not leave that network.
-WireGuard secrets belong in runtime NetworkManager profiles, not machine.toml.
+The keys of the declared WireGuard profile are SOPS-encrypted in wireguard.yaml,
+never in machine.toml. Import a new .conf from the VPN menu to replace them.
 The EasyTier network secret is SOPS-encrypted in easytier.yaml. To replace it,
 remove that file and run maintain again.
 
@@ -320,6 +342,7 @@ enrol VPNs or configure Nextcloud accounts.
         prepare_rdp_secret(m, dest, menus=menus)
         prepare_easytier_secret(m, dest, menus=menus)
         prepare_tailscale_secret(m, dest, menus=menus)
+        prepare_wireguard_secret(m, dest, menus=menus)
         run("git", "-C", str(dest), "add", ".gitignore", ".sops.yaml", ".nix2office.json", "README.md", "machine.toml", "host.nix", "flake.nix", "secrets.yaml")
     except BaseException:
         # Only this newly created, mode-0700 directory is ever removed on failure.
@@ -387,6 +410,9 @@ def summary(m):
     if m["role"] != "thin":
         print(f'Workgroup: {m["sharing"]["workgroup"]} ({m["sharing"]["mode"]})')
     print('VPN: ' + (', '.join(k for k in ("wireguard", "tailscale", "zerotier", "easytier", "easytier_gui") if m["vpn"][k]) or '(няма)'))
+    if m["vpn"]["wireguard_public_key"]:
+        print(f'WireGuard профил wg-office: {m["vpn"]["wireguard_endpoint"]}; '
+              f'автоматично свързване: {"да" if m["vpn"]["wireguard_autoconnect"] else "не"}')
     if m["vpn"]["tailscale_auth_key"]:
         print("Tailscale: първо включване с auth key (изтича)")
     if m["vpn"]["easytier"]:

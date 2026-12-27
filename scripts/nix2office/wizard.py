@@ -16,6 +16,7 @@ from .hardware import describe_inventory, eligible_disks, machine_hardware, prob
 from .software import SoftwareCatalog, choose_software, supports_packages
 from .tui import Section, TerminalMenus, choose_section
 from .upstream import check_updates, selected_packages
+from .wireguard import conf_check, import_profile, remove_profile
 
 
 class Cancelled(Exception):
@@ -243,6 +244,17 @@ def wizard(args, source=None, *, sectioned=False, inventory=None):
         ]))
         for name in ("wireguard", "tailscale", "zerotier", "easytier", "easytier_gui"):
             m["vpn"][name] = name in enabled
+        if not m["vpn"]["wireguard"]:
+            remove_profile(m["vpn"])
+        else:
+            path = ask(q.text("WireGuard: път до .conf файл за профил wg-office (празно = без профил):", default="",
+                              validate=lambda value: not value.strip() or conf_check(value)))
+            if path.strip():
+                import_profile(m["vpn"], path)
+                m["vpn"]["wireguard_autoconnect"] = ask(q.confirm(
+                    "WireGuard: да се свързва автоматично?", default=m["vpn"]["wireguard_autoconnect"]))
+            else:
+                remove_profile(m["vpn"])
         m["vpn"]["tailscale_auth_key"] = m["vpn"]["tailscale"] and ask(q.confirm(
             "Tailscale: първо включване с auth key? Ключът изтича. Без него входът е през Trayscale.",
             default=m["vpn"]["tailscale_auth_key"]))

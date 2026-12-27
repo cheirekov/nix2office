@@ -1,4 +1,4 @@
-"""Tailscale auth key settings and secrets; no network or Nix evaluation."""
+"""Tailscale auth key and WireGuard profile settings; no network or Nix evaluation."""
 import copy
 import json
 from pathlib import Path
@@ -7,7 +7,7 @@ import tomllib
 import unittest
 from unittest.mock import patch
 
-from nix2office import deployment
+from nix2office import deployment, wireguard
 from nix2office.config import ConfigError, DEFAULTS, dump_machine, validate_machine
 from nix2office.editors import edit_vpn
 from nix2office.maintenance import render_machine
@@ -65,3 +65,124 @@ class TailscaleKeyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+PRIVATE = "A" * 42 + "E="
+PUBLIC = "B" * 42 + "E="
+SHARED = "C" * 42 + "E="
+
+
+def conf(extra_interface="", extra_peer="", private=PRIVATE):
+    return f"""# laptop
+[Interface]
+PrivateKey = {private}
+Address = 10.9.0.2/32, fd00::2/128
+DNS = 10.9.0.1, office.example
+MTU = 1380
+{extra_interface}
+[Peer]
+PublicKey = {PUBLIC}
+AllowedIPs = 10.9.0.0/24
+AllowedIPs = 0.0.0.0/0, ::/0
+Endpoint = vpn.example.org:51820
+PersistentKeepalive = 25
+{extra_peer}
+"""
+
+
+class WireGuardTests(unittest.TestCase):
+    def setUp(self):
+        wireguard._imported.clear()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.dest = Path(temp.name)
+        self.conf = self.dest / "wg.conf"
+        self.conf.write_text(conf(extra_peer=f"PresharedKey = {SHARED}"))
+
+    def imported(self):
+        machine = create()
+        wireguard.import_profile(machine["vpn"], str(self.conf))
+        return validate_machine(machine)
+
+    def test_conf_is_split_into_public_settings_and_secret_environment(self):
+        machine = self.imported()
+        saved = dump_machine(machine)
+        for secret in (PRIVATE, SHARED):
+            self.assertNotIn(secret, saved)
+        vpn = validate_machine(tomllib.loads(saved))["vpn"]
+        self.assertEqual(vpn, machine["vpn"])
+        self.assertEqual(vpn["wireguard_addresses"], ["10.9.0.2/32", "fd00::2/128"])
+        self.assertEqual(vpn["wireguard_allowed_ips"], ["10.9.0.0/24", "0.0.0.0/0", "::/0"])
+        self.assertEqual(vpn["wireguard_dns"], ["10.9.0.1", "office.example"])
+        self.assertEqual((vpn["wireguard_mtu"], vpn["wireguard_keepalive"], vpn["wireguard_autoconnect"]),
+                         (1380, 25, False))
+        self.assertEqual(wireguard.imported_env(vpn),
+                         f"WG_PRIVATE_KEY={PRIVATE}\nWG_PRESHARED_KEY={SHARED}\n")
+        self.assertNotIn("wireguard_", dump_machine(create()))
+        wireguard.remove_profile(vpn)
+        self.assertEqual(vpn, create()["vpn"])
+
+    def test_unsupported_files_are_refused_without_repeating_values(self):
+        second_peer = f"[Peer]\nPublicKey = {PUBLIC}\nAllowedIPs = 10.1.0.0/24"
+        cases = (
+            (conf(extra_interface="PostUp = echo TEST-ONLY-value"), "PostUp"),
+            (conf(extra_interface="PreUp = TEST-ONLY-value"), "PreUp"),
+            (conf(extra_interface="Table = TEST-ONLY-value"), "Table"),
+            (conf(extra_interface="ListenPort = 51820"), "ListenPort"),
+            (conf(extra_peer=second_peer), "точно един"),
+            (conf(extra_interface=PRIVATE), "неразпознат ред"),
+            (conf(extra_interface="q" * 43 + "="), "неразпознат ред"),
+            (conf(private="TEST-ONLY-value"), "PrivateKey"),
+            (conf(extra_interface=f"PrivateKey = {PRIVATE}"), "повече от веднъж"),
+        )
+        for text, expected in cases:
+            with self.subTest(expected=expected), self.assertRaises(ConfigError) as caught:
+                wireguard.parse_conf(text)
+            message = str(caught.exception)
+            self.assertIn(expected, message)
+            for secret in (PRIVATE, "TEST-ONLY-value", "q" * 43):
+                self.assertNotIn(secret, message)
+
+    def test_secret_file_is_kept_until_a_new_conf_is_imported(self):
+        machine = self.imported()
+        secret = self.dest / "wireguard.yaml"
+        with patch.object(deployment, "run") as run:
+            run.return_value.stdout = "first\n"
+            deployment.prepare_wireguard_secret(machine, self.dest)
+            self.assertEqual(secret.read_text(), "first\n")
+            wireguard._imported.clear()
+            run.return_value.stdout = "second\n"
+            deployment.prepare_wireguard_secret(machine, self.dest)
+            self.assertEqual(secret.read_text(), "first\n")
+            wireguard.import_profile(machine["vpn"], str(self.conf))
+            deployment.prepare_wireguard_secret(machine, self.dest)
+            self.assertEqual(secret.read_text(), "second\n")
+        self.assertFalse(any(PRIVATE in str(call.args) for call in run.call_args_list))
+
+    def test_missing_secret_needs_the_conf_of_the_recorded_profile(self):
+        machine = self.imported()
+        wireguard._imported.clear()
+        other = self.dest / "other.conf"
+        other.write_text(conf().replace("vpn.example.org", "other.example.org"))
+        with patch.object(deployment.os, "isatty", return_value=True), \
+                patch.object(deployment, "run") as run, \
+                patch("builtins.input", return_value=str(other)):
+            with self.assertRaisesRegex(ConfigError, "не съответства"):
+                deployment.prepare_wireguard_secret(machine, self.dest)
+        run.assert_not_called()
+        with patch.object(deployment.os, "isatty", return_value=False), \
+                self.assertRaises(deployment.PreparationError):
+            deployment.prepare_wireguard_secret(machine, self.dest)
+
+    def test_menu_imports_and_removes_the_profile(self):
+        machine, q = create(), FakeQ()
+        q.notice = lambda message: None
+        q.overrides = {"Път до WireGuard .conf файла": [str(self.conf)], "WireGuard профил": ["remove"]}
+        with patch("nix2office.editors.choose_section",
+                   side_effect=["wireguard_profile", None]) as menu:
+            edit_vpn(machine, q)
+        self.assertEqual(machine["vpn"]["wireguard_endpoint"], "vpn.example.org:51820")
+        self.assertIn("wireguard_profile", [row.key for row in menu.call_args.args[2]])
+        with patch("nix2office.editors.choose_section", side_effect=["wireguard_profile", None]):
+            edit_vpn(machine, q)
+        self.assertEqual(machine["vpn"]["wireguard_public_key"], "")

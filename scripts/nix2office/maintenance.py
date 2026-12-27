@@ -21,7 +21,7 @@ from .config import (
 from .deployment import (
     PreparationError, _write, allow_unfree, check_destination, pinned_source, prepare,
     prepare_easytier_secret, prepare_rdp_secret, prepare_rustdesk_secret,
-    prepare_tailscale_secret, summary,
+    prepare_tailscale_secret, prepare_wireguard_secret, summary,
 )
 from .editors import edit_applications, edit_desktop, edit_files, edit_hardware, files_summary
 from .revisions import Revision, UpdateCheck, checked_update, pick_explicit_revision, revision_report, source_sha
@@ -31,6 +31,7 @@ from .ssh_keys import agent_keys, fingerprint
 from .thin_client import edit_connections
 from .tui import Section, TerminalMenus, choose_section, copy_with_progress, dashboard_session, plain_output, transfer_size
 from .upstream import check_updates, require_upstream_pins, required_upstream, selected_packages
+from .wireguard import imported_env
 from .system_updates import check_system_update, pin_system, system_pin
 
 
@@ -45,7 +46,10 @@ EDITABLE = {
     "performance": ("cpu_governor",),
     "sharing": ("mode", "workgroup", "folder", "network", "read_only"),
     "vpn": ("wireguard", "tailscale", "tailscale_auth_key", "zerotier", "zerotier_networks",
-            "easytier", "easytier_gui", "easytier_network", "easytier_peers", "easytier_ipv4"),
+            "easytier", "easytier_gui", "easytier_network", "easytier_peers", "easytier_ipv4",
+            "wireguard_addresses", "wireguard_dns", "wireguard_mtu", "wireguard_public_key",
+            "wireguard_endpoint", "wireguard_allowed_ips", "wireguard_keepalive", "wireguard_autoconnect",
+            "wireguard_preshared_key"),
     "thin_client": ("profiles", "portals", "credentials", "redirect", "kep_provider", "usb_storage",
                     "allow_other_account", "allow_personal_connections", "fullscreen",
                     "unicode_keyboard", "gfx", "startup", "startup_profile",
@@ -191,7 +195,8 @@ def write_standard_extras(deployment):
 
 
 def review(before, after, source, selected_source, catalog, lock_path, new_rustdesk_secret, new_rdp_secret=False, *,
-           adds_unfree=False, new_easytier_secret=False, new_tailscale_secret=False):
+           adds_unfree=False, new_easytier_secret=False, new_tailscale_secret=False,
+           wireguard_secret=""):
     changes = {}
     if after["role"] != "thin":
         print("Приложения за добавяне, премахване и обновяване")
@@ -227,6 +232,8 @@ def review(before, after, source, selected_source, catalog, lock_path, new_rustd
         print("  easytier.yaml: създаване на криптирана тайна на EasyTier мрежата")
     if new_tailscale_secret:
         print("  tailscale.yaml: създаване на криптиран Tailscale auth key")
+    if wireguard_secret:
+        print(f"  wireguard.yaml: {wireguard_secret} на криптираните WireGuard ключове")
     if not changes and selected_source == source and not adds_unfree:
         print("  Няма промени в конфигурацията.")
     return changes
@@ -488,6 +495,12 @@ def edit(deployment, revision):
                 new_easytier_secret = machine["vpn"]["easytier"] and not (deployment / "easytier.yaml").exists()
                 new_tailscale_secret = (machine["vpn"]["tailscale_auth_key"]
                                         and not (deployment / "tailscale.yaml").exists())
+                wireguard_secret = ""
+                if machine["vpn"]["wireguard_public_key"]:
+                    if not (deployment / "wireguard.yaml").exists():
+                        wireguard_secret = "създаване"
+                    elif imported_env(machine["vpn"]):
+                        wireguard_secret = "замяна"
                 if (uses_rdp_secret and (new_rdp_secret or before["thin_client"]["credentials"] != "sops")
                         and 'sops.secrets.rdp-password' not in original_flake):
                     raise ConfigError("Този deployment flake няма RDP интеграция със SOPS. Запази интерактивен вход.")
@@ -519,7 +532,8 @@ def edit(deployment, revision):
                     changes = review(before, machine, source, candidate, catalog,
                                      deployment / "flake.lock", new_secret, new_rdp_secret,
                                      adds_unfree=adds_unfree, new_easytier_secret=new_easytier_secret,
-                                     new_tailscale_secret=new_tailscale_secret)
+                                     new_tailscale_secret=new_tailscale_secret,
+                                     wireguard_secret=wireguard_secret)
                 new_destinations = reused_rdp_destinations(before, machine, rdp_secret_exists)
                 if new_destinations:
                     report.write("\nНови получатели на съществуващата RDP парола:\n")
@@ -563,6 +577,8 @@ def edit(deployment, revision):
         prepare_easytier_secret(machine, deployment, menus=q)
     if new_tailscale_secret:
         prepare_tailscale_secret(machine, deployment, menus=q)
+    if wireguard_secret:
+        prepare_wireguard_secret(machine, deployment, menus=q)
     updated_flake = original_flake
     if selected_source != source:
         start, end = source_line.span(2)

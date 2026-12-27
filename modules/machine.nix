@@ -92,6 +92,15 @@ let
     ];
     vpn = [
       "wireguard"
+      "wireguard_addresses"
+      "wireguard_dns"
+      "wireguard_mtu"
+      "wireguard_public_key"
+      "wireguard_endpoint"
+      "wireguard_allowed_ips"
+      "wireguard_keepalive"
+      "wireguard_autoconnect"
+      "wireguard_preshared_key"
       "tailscale"
       "tailscale_auth_key"
       "zerotier"
@@ -232,6 +241,17 @@ in
     };
     vpn = {
       wireguard = vpn.wireguard or true;
+      wireguardAddresses = vpn.wireguard_addresses or [ ];
+      wireguardDns = vpn.wireguard_dns or [ ];
+      wireguardMtu = vpn.wireguard_mtu or 0;
+      wireguardPublicKey = vpn.wireguard_public_key or "";
+      wireguardEndpoint = vpn.wireguard_endpoint or "";
+      wireguardAllowedIps = vpn.wireguard_allowed_ips or [ ];
+      wireguardKeepalive = vpn.wireguard_keepalive or 0;
+      wireguardAutoconnect = vpn.wireguard_autoconnect or false;
+      wireguardPresharedKey = vpn.wireguard_preshared_key or false;
+      wireguardSopsFile =
+        if (vpn.wireguard_public_key or "") != "" then dirOf file + "/wireguard.yaml" else null;
       tailscale = vpn.tailscale or false;
       tailscaleAuthKey = vpn.tailscale_auth_key or false;
       tailscaleSopsFile =

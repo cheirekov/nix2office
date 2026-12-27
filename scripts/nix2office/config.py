@@ -23,7 +23,10 @@ KIOSK_CLIENTS = json.loads(Path(__file__).with_name("kiosk-clients.json").read_t
 
 # Written to machine.toml only when set; older pinned revisions reject unknown keys.
 OPTIONAL_VPN_KEYS = ("tailscale_auth_key", "easytier", "easytier_gui", "easytier_network",
-                     "easytier_peers", "easytier_ipv4")
+                     "easytier_peers", "easytier_ipv4",
+                     "wireguard_addresses", "wireguard_dns", "wireguard_mtu", "wireguard_public_key",
+                     "wireguard_endpoint", "wireguard_allowed_ips", "wireguard_keepalive", "wireguard_autoconnect",
+                     "wireguard_preshared_key")
 
 DEFAULTS = {
     "version": 1,
@@ -44,7 +47,10 @@ DEFAULTS = {
     "keyboard": {"bulgarian": "phonetic"},
     "sharing": {"mode": "client", "workgroup": "WORKGROUP", "folder": "Shared", "network": "0.0.0.0/0", "read_only": False},
     "vpn": {"wireguard": True, "tailscale": False, "tailscale_auth_key": False, "zerotier": False, "zerotier_networks": [],
-            "easytier": False, "easytier_gui": False, "easytier_network": "", "easytier_peers": [], "easytier_ipv4": ""},
+            "easytier": False, "easytier_gui": False, "easytier_network": "", "easytier_peers": [], "easytier_ipv4": "",
+            "wireguard_addresses": [], "wireguard_dns": [], "wireguard_mtu": 0, "wireguard_public_key": "",
+            "wireguard_endpoint": "", "wireguard_allowed_ips": [], "wireguard_keepalive": 0,
+            "wireguard_autoconnect": False, "wireguard_preshared_key": False},
     "admin": {"network": "0.0.0.0/0", "ssh_public_key": ""},
     "hardware": {"cpu": "", "cpu_vendor": "unknown", "cpu_family": 0, "cpu_model": 0, "cpu_max_mhz": 0,
                  "frequency_drivers": [], "frequency_governors": [], "frequency_current_governors": [],
@@ -157,6 +163,48 @@ def validate_public_key(value):
             raise ValueError
     except (ValueError, UnicodeError, struct.error):
         raise ConfigError("admin.ssh_public_key: expected one OpenSSH public key, never a private key.") from None
+
+
+def validate_wireguard(vpn):
+    """Check the public part of the single wg-office profile; keys live in SOPS."""
+    lists = {name: vpn.get("wireguard_" + name, []) for name in ("addresses", "dns", "allowed_ips")}
+    for name, values in lists.items():
+        if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+            raise ConfigError(f"vpn.wireguard_{name}: очаква се списък.")
+    numbers = {name: vpn.get("wireguard_" + name, 0) for name in ("mtu", "keepalive")}
+    flags = [vpn.get("wireguard_" + name, False) for name in ("autoconnect", "preshared_key")]
+    public_key = text(vpn.get("wireguard_public_key", ""), "vpn.wireguard_public_key", 44)
+    endpoint = text(vpn.get("wireguard_endpoint", ""), "vpn.wireguard_endpoint")
+    if any(type(value) is not int for value in numbers.values()) or any(type(flag) is not bool for flag in flags):
+        raise ConfigError("vpn.wireguard_*: невалиден тип на MTU, keepalive или отметка.")
+    if not public_key:
+        if endpoint or any(lists.values()) or any(numbers.values()) or any(flags):
+            raise ConfigError("WireGuard профилът изисква vpn.wireguard_public_key.")
+        return
+    if not vpn.get("wireguard"):
+        raise ConfigError("Включи vpn.wireguard, преди да задаваш профил.")
+    if not re.fullmatch(r"[A-Za-z0-9+/]{43}=", public_key):
+        raise ConfigError("vpn.wireguard_public_key: невалиден публичен ключ.")
+    match = re.fullmatch(r"(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+):([0-9]{1,5})", endpoint)
+    if not match or not 1 <= int(match[2]) <= 65535:
+        raise ConfigError("vpn.wireguard_endpoint: очаква се host:port.")
+    try:
+        if not lists["addresses"] or not lists["allowed_ips"]:
+            raise ValueError
+        for value in lists["addresses"]:
+            ipaddress.ip_interface(value)
+        for value in lists["allowed_ips"]:
+            ipaddress.ip_network(value)
+        if any("/" not in value or "%" in value for value in lists["addresses"] + lists["allowed_ips"]):
+            raise ValueError
+    except ValueError:
+        raise ConfigError("WireGuard: нужни са Address и AllowedIPs като адреси с префикс.") from None
+    if any(not re.fullmatch(r"[A-Za-z0-9.:_-]{1,253}", value) for value in lists["dns"]):
+        raise ConfigError("vpn.wireguard_dns: очакват се IP адреси или домейни.")
+    if numbers["mtu"] and not 576 <= numbers["mtu"] <= 9200:
+        raise ConfigError("vpn.wireguard_mtu: извън допустимия диапазон.")
+    if not 0 <= numbers["keepalive"] <= 65535:
+        raise ConfigError("vpn.wireguard_keepalive: извън допустимия диапазон.")
 
 
 def validate_easytier(vpn):
@@ -315,6 +363,7 @@ def validate_machine(raw):
     if networks and not m["vpn"]["zerotier"]:
         raise ConfigError("Enable vpn.zerotier before supplying its network IDs.")
     validate_easytier(m["vpn"])
+    validate_wireguard(m["vpn"])
     if m["vpn"]["tailscale_auth_key"] and not m["vpn"]["tailscale"]:
         raise ConfigError("Включи vpn.tailscale, преди да задаваш vpn.tailscale_auth_key.")
     for key, value in m["devices"].items():

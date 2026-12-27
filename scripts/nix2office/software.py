@@ -11,7 +11,18 @@ from .tui import Section, choose_section
 
 NIX = ["nix", "--option", "builders", ""]
 # machine.toml key -> module option, for settings added after the first release.
-VPN_CAPABILITIES = {"tailscale_auth_key": "tailscaleAuthKey"}
+VPN_CAPABILITIES = {
+    "tailscale_auth_key": "tailscaleAuthKey",
+    "wireguard_addresses": "wireguardAddresses",
+    "wireguard_dns": "wireguardDns",
+    "wireguard_mtu": "wireguardMtu",
+    "wireguard_public_key": "wireguardPublicKey",
+    "wireguard_endpoint": "wireguardEndpoint",
+    "wireguard_allowed_ips": "wireguardAllowedIps",
+    "wireguard_keepalive": "wireguardKeepalive",
+    "wireguard_autoconnect": "wireguardAutoconnect",
+    "wireguard_preshared_key": "wireguardPresharedKey",
+}
 BUILD_HEADING = re.compile(r"(?:this derivation|these \d+ derivations) will be built:")
 PACKAGE_INFO = """
   attr:

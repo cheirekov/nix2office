@@ -42,6 +42,31 @@ let
     "--peers"
     peer
   ]) cfg.vpn.easytierPeers;
+  wireguardProfile = cfg.vpn.wireguard && cfg.vpn.wireguardPublicKey != "";
+  # One NetworkManager ipv4/ipv6 section of the wg-office profile.
+  wireguardFamily =
+    isV6:
+    let
+      ours = value: lib.hasInfix ":" value == isV6;
+      addresses = lib.filter ours cfg.vpn.wireguardAddresses;
+      isAddress = value: lib.hasInfix ":" value || builtins.match "[0-9.]+" value != null;
+      servers = lib.filter (value: isAddress value && ours value) cfg.vpn.wireguardDns;
+      domains = lib.filter (value: !isAddress value) cfg.vpn.wireguardDns;
+      list = values: lib.concatMapStrings (value: "${value};") values;
+    in
+    if addresses == [ ] then
+      { method = "disabled"; }
+    else
+      {
+        method = "manual";
+      }
+      // lib.listToAttrs (lib.imap1 (i: value: lib.nameValuePair "address${toString i}" value) addresses)
+      // lib.optionalAttrs (servers != [ ]) {
+        dns = list servers;
+        # Like wg-quick, the DNS of the profile replaces the local one while connected.
+        dns-priority = -50;
+      }
+      // lib.optionalAttrs (domains != [ ]) { dns-search = list domains; };
 in
 {
   options.nix2office.sharing = {
@@ -132,6 +157,10 @@ in
           message = "ZeroTier network IDs require nix2office.vpn.zerotier = true.";
         }
         {
+          assertion = !wireguardProfile || cfg.vpn.wireguardEnvironmentFile != null;
+          message = "The WireGuard profile needs its key environment file.";
+        }
+        {
           assertion =
             !cfg.vpn.tailscaleAuthKey || (cfg.vpn.tailscale && cfg.vpn.tailscaleAuthKeyFile != null);
           message = "A Tailscale auth key needs nix2office.vpn.tailscale and the key file.";
@@ -143,6 +172,46 @@ in
         }
       ];
     }
+    (lib.mkIf (wireguardProfile && cfg.vpn.wireguardSopsFile != null) {
+      sops.secrets.wireguard-env = {
+        sopsFile = cfg.vpn.wireguardSopsFile;
+        key = "env";
+        restartUnits = [ "NetworkManager-ensure-profiles.service" ];
+      };
+      nix2office.vpn.wireguardEnvironmentFile = lib.mkDefault config.sops.secrets.wireguard-env.path;
+    })
+    (lib.mkIf (wireguardProfile && cfg.vpn.wireguardEnvironmentFile != null) {
+      systemd.services.NetworkManager-ensure-profiles.after = [ "sops-install-secrets.service" ];
+      networking.networkmanager.ensureProfiles = {
+        environmentFiles = [ cfg.vpn.wireguardEnvironmentFile ];
+        profiles.wg-office = {
+          connection = {
+            id = "wg-office";
+            type = "wireguard";
+            interface-name = "wg-office";
+            autoconnect = cfg.vpn.wireguardAutoconnect;
+          };
+          # The keys stay as variables in the Nix store; envsubst fills them at runtime.
+          wireguard = {
+            private-key = "$WG_PRIVATE_KEY";
+          }
+          // lib.optionalAttrs (cfg.vpn.wireguardMtu != 0) { mtu = cfg.vpn.wireguardMtu; };
+          "wireguard-peer.${cfg.vpn.wireguardPublicKey}" = {
+            endpoint = cfg.vpn.wireguardEndpoint;
+            allowed-ips = lib.concatMapStrings (value: "${value};") cfg.vpn.wireguardAllowedIps;
+          }
+          // lib.optionalAttrs (cfg.vpn.wireguardKeepalive != 0) {
+            persistent-keepalive = cfg.vpn.wireguardKeepalive;
+          }
+          // lib.optionalAttrs cfg.vpn.wireguardPresharedKey {
+            preshared-key = "$WG_PRESHARED_KEY";
+            preshared-key-flags = 0;
+          };
+          ipv4 = wireguardFamily false;
+          ipv6 = wireguardFamily true;
+        };
+      };
+    })
     (lib.mkIf (cfg.vpn.tailscale && cfg.vpn.tailscaleAuthKey && cfg.vpn.tailscaleSopsFile != null) {
       sops.secrets.tailscale-auth-key = {
         sopsFile = cfg.vpn.tailscaleSopsFile;
