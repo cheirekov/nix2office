@@ -10,6 +10,7 @@ from .tui import Section, choose_section
 
 
 NIX = ["nix", "--option", "builders", ""]
+BUILD_HEADING = re.compile(r"(?:this derivation|these \d+ derivations) will be built:")
 PACKAGE_INFO = """
   attr:
   let
@@ -33,6 +34,19 @@ def nix_json(command):
         return json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError):
         raise ConfigError("Не успях да прочета каталога за избраната Nix ревизия.") from None
+
+
+def planned_builds(stderr):
+    """Read the derivations which `nix build --dry-run` would build locally."""
+    listed, drvs = False, set()
+    for line in stderr.splitlines():
+        if BUILD_HEADING.fullmatch(line):
+            listed = True
+        elif listed and line.startswith("  "):
+            drvs.add(line.strip())
+        else:
+            listed = False
+    return drvs
 
 
 def input_node(lock, node, key):
@@ -157,6 +171,38 @@ class SoftwareCatalog:
             if row:
                 versions[attr] = row["version"]
         return versions
+
+    def uncached_packages(self, attrs):
+        """Return the selected packages without a ready build, without building anything."""
+        if not attrs:
+            return []
+        values = " ".join(json.dumps(attr) for attr in attrs)
+        drvs = evaluate(self.nixpkgs, f"""map (attr:
+          (pkgs.lib.attrByPath (pkgs.lib.splitString "." attr) null pkgs).drvPath
+        ) [ {values} ]""", unfree=self.unfree)
+        try:
+            result = subprocess.run(
+                NIX + ["build", "--dry-run", "--no-link", "--impure", *(f"{drv}^*" for drv in drvs)],
+                capture_output=True, text=True, check=True, timeout=120)
+        except (OSError, subprocess.SubprocessError):
+            raise ConfigError("Проверката за готови build-ове не успя.") from None
+        # Without its cache Nix reports every missing path as a local build.
+        if "unable to download" in result.stderr or "disabling binary cache" in result.stderr:
+            raise ConfigError("Проверката за готови build-ове не успя: кешът е недостъпен.")
+        planned = planned_builds(result.stderr)
+        return [attr for attr, drv in zip(attrs, drvs, strict=True) if drv in planned]
+
+
+def missing_builds(catalog, attrs):
+    """Return the packages that need a local build and the note to show for them."""
+    try:
+        missing = catalog.uncached_packages(attrs)
+    except ConfigError as error:
+        return [], f"{error} Продължавам без нея."
+    if not missing:
+        return [], ""
+    return missing, (f'Няма готов build за: {", ".join(missing)}. Ще се изгради локално. '
+                     "Това може да е бавно или да спре с грешка.")
 
 
 def package_delta(before, after):

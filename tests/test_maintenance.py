@@ -253,14 +253,19 @@ class EditTests(unittest.TestCase):
         self.prompts = []
         self.reports = []
         self.output = io.StringIO()
+        check = patch.object(m.SoftwareCatalog, "uncached_packages")
+        self.build_check = check.start()
+        self.addCleanup(check.stop)
 
     def edit(self, sections, answers, *, packages=True, select=None, revision=None, rustdesk=None,
              app_fields=("catalog", None), checked=None, apply=False, helper=HELPER, previous=(), system=None,
-             published=True):
+             published=True, uncached=()):
         args = ["maintain", "--edit", "--deployment", str(self.deployment)]
         if revision:
             args += ["--revision", revision]
         responses = iter(answers)
+        self.build_check.side_effect = uncached if isinstance(uncached, Exception) else None
+        self.build_check.return_value = [] if isinstance(uncached, Exception) else list(uncached)
 
         def prompt(label, **kwargs):
             if label == "Следващо действие:":
@@ -329,6 +334,32 @@ class EditTests(unittest.TestCase):
         self.assertIn('apps.packages: [] → ["mousepad"]', self.reports[0])
         self.assertTrue(self.reports[0].splitlines()[1].startswith("+ Добавяне: mousepad "))
         self.assertNotIn("Nix2office pin:", self.reports[0])
+        self.build.assert_called_once()
+
+    def test_package_without_ready_build_can_be_kept_removed_or_left_for_later(self):
+        sections = ["programs", "review"]
+        self.assertEqual(self.edit(sections + [None], ["back"], select=["mousepad"],
+                                   uncached=["mousepad"]), 130)
+        self.build.assert_not_called()
+        label, options = self.prompts[-1]
+        self.assertEqual((label, options["default"]), ("Пакети без готов build:", "back"))
+        self.assertEqual(self.machine.read_text(encoding="utf-8"), MACHINE)
+
+        self.reports.clear()
+        self.assertEqual(self.edit(sections, ["remove", True], select=["mousepad"],
+                                   uncached=["mousepad"]), 0)
+        self.assertEqual(self.machine.read_text(encoding="utf-8"), MACHINE)
+        self.assertNotIn("+ Добавяне: mousepad", self.reports[-1])
+
+        self.assertEqual(self.edit(sections, ["build", True], select=["mousepad"],
+                                   uncached=["mousepad"]), 0)
+        self.assertIn('packages = ["mousepad"]', self.machine.read_text(encoding="utf-8"))
+        self.assertIn("Няма готов build за: mousepad.", self.reports[-1])
+
+    def test_unavailable_build_check_is_noted_and_review_continues(self):
+        self.assertEqual(self.edit(["programs", "review"], [True], select=["mousepad"],
+                                   uncached=ConfigError("Проверката за готови build-ове не успя.")), 0)
+        self.assertIn("Продължавам без нея.", self.reports[-1])
         self.build.assert_called_once()
 
     def test_legacy_pin_migration_is_optional(self):

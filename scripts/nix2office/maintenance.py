@@ -24,7 +24,8 @@ from .deployment import (
 )
 from .editors import edit_applications, edit_desktop, edit_files, edit_hardware, files_summary
 from .revisions import Revision, UpdateCheck, checked_update, pick_explicit_revision, revision_report, source_sha
-from .software import SoftwareCatalog, choose_software, package_delta, show_package_changes, supports_packages
+from .software import (SoftwareCatalog, choose_software, missing_builds, package_delta, show_package_changes,
+                       supports_packages)
 from .ssh_keys import agent_keys, fingerprint
 from .thin_client import edit_connections
 from .tui import Section, TerminalMenus, choose_section, copy_with_progress, dashboard_session, plain_output, transfer_size
@@ -484,9 +485,32 @@ def edit(deployment, revision):
                 if (uses_rdp_secret and (new_rdp_secret or before["thin_client"]["credentials"] != "sops")
                         and 'sops.secrets.rdp-password' not in original_flake):
                     raise ConfigError("Този deployment flake няма RDP интеграция със SOPS. Запази интерактивен вход.")
+                catalog = SoftwareCatalog(candidate, candidate_system, unfree=unfree)
+                build_note = ""
+                if machine["role"] != "thin" and machine["apps"]["packages"]:
+                    with q.operation("Проверка за готови build-ове"):
+                        missing, build_note = missing_builds(catalog, machine["apps"]["packages"])
+                    if missing:
+                        q.details = build_note
+                        action = ask(q.select("Пакети без готов build:", choices=[
+                            q.Choice("Назад", value="back"),
+                            q.Choice("Премахни от избора", value="remove"),
+                            q.Choice("Изгради локално", value="build"),
+                        ], default="back"))
+                        if action == "back":
+                            status = "Build-ът не е стартиран. Изборът не е променен."
+                            continue
+                        if action == "remove":
+                            draft["apps"]["packages"] = [attr for attr in draft["apps"]["packages"]
+                                                         if attr not in missing]
+                            # The removal stays in the dashboard even if the build is declined.
+                            machine = validate_machine(draft)
+                            build_note = ""
                 report = StringIO()
                 with redirect_stdout(report):
-                    changes = review(before, machine, source, candidate, SoftwareCatalog(candidate, candidate_system, unfree=unfree),
+                    if build_note:
+                        print(build_note + "\n")
+                    changes = review(before, machine, source, candidate, catalog,
                                      deployment / "flake.lock", new_secret, new_rdp_secret,
                                      adds_unfree=adds_unfree, new_easytier_secret=new_easytier_secret)
                 new_destinations = reused_rdp_destinations(before, machine, rdp_secret_exists)
@@ -754,6 +778,8 @@ def main():
             packages = machine['apps']['packages']
             if machine['role'] != 'thin':
                 show_package_changes(catalog, d/'flake.lock', packages, packages)
+                if note := missing_builds(catalog, packages)[1]:
+                    print(note)
             prepare(machine, d, source, update=True, catalog=catalog, nixpkgs=nixpkgs)
             summary(machine)
         result = d / "result-maintenance"

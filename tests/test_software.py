@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 
 from nix2office.config import ConfigError, DEFAULTS, dump_machine, validate_machine
-from nix2office.software import SoftwareCatalog, choose_software, locked_nixpkgs, show_package_changes
+from nix2office.software import (SoftwareCatalog, choose_software, locked_nixpkgs, missing_builds,
+                                 show_package_changes)
 from tests.test_wizard_recovery import FakeQ
 
 
@@ -100,6 +101,35 @@ class SoftwareTests(unittest.TestCase):
         self.assertEqual(navigate.call_args_list[1].kwargs["default"], "done")
         self.assertIn("+ wine", navigate.call_args.args[2][0].detail)
         self.assertEqual(machine["apps"]["packages"], ["wine"])
+
+    def test_only_packages_listed_for_local_build_are_reported(self):
+        drvs = ["/nix/store/a-cline.drv", "/nix/store/b-mousepad.drv"]
+        fetched = "these 2 paths will be fetched (1.0 MiB download):\n  /nix/store/b-mousepad.drv\n"
+        cases = (
+            ("this derivation will be built:\n  /nix/store/a-cline.drv\n" + fetched, ["cline"]),
+            ("these 2 derivations will be built:\n  /nix/store/c-node_modules.drv\n"
+             "  /nix/store/a-cline.drv\n" + fetched, ["cline"]),
+            (fetched, []),
+            ("", []),
+        )
+        catalog = SoftwareCatalog("example", NEW_REF)
+        for stderr, expected in cases:
+            with self.subTest(stderr=stderr), patch("nix2office.software.evaluate", return_value=drvs), \
+                    patch("nix2office.software.subprocess.run") as run:
+                run.return_value.stderr = stderr
+                self.assertEqual(catalog.uncached_packages(["cline", "mousepad"]), expected)
+                self.assertEqual(run.call_args.args[0][-2:], [drv + "^*" for drv in drvs])
+                self.assertIn("--dry-run", run.call_args.args[0])
+
+    def test_unreachable_cache_is_not_reported_as_missing_builds(self):
+        catalog = SoftwareCatalog("example", NEW_REF)
+        with patch("nix2office.software.evaluate", return_value=["/nix/store/a-cline.drv"]), \
+                patch("nix2office.software.subprocess.run") as run:
+            run.return_value.stderr = ("warning: unable to download 'https://cache.nixos.org/x'\n"
+                                       "this derivation will be built:\n  /nix/store/a-cline.drv\n")
+            missing, note = missing_builds(catalog, ["cline"])
+        self.assertEqual(missing, [])
+        self.assertIn("кешът е недостъпен", note)
 
     def test_built_in_fonts_are_not_added_as_packages(self):
         with self.assertRaisesRegex(ConfigError, "вече включени"):
