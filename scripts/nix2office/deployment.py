@@ -10,7 +10,7 @@ import string
 import subprocess
 from urllib.parse import parse_qs, urlparse
 
-from .agent import ENCRYPTED, PROFILE, check_saved, configured, load_pack, pack_check
+from .agent import ENCRYPTED, PROFILE, check_encrypted, check_saved, configured, load_pack, pack_check
 from .config import ConfigError, KEP_PROVIDERS, KIOSK_CLIENTS, dump_machine, kiosk_client_names, load_machine, validate_machine
 from .wireguard import imported_env, matching_env, profile_digest, secret_matches
 
@@ -205,11 +205,13 @@ def _host(user):
 '''.replace("INITIAL_USER", json.dumps(user))
 
 
-def _write_secret(dest, filename, values):
+def _write_secret(dest, filename, values, check=None):
     """Encrypt for the host and operator keys and add the file to the private flake."""
     recipients = [run('age-keygen', '-y', str(dest/'keys'/f'{name}.age')).stdout.strip() for name in ('host', 'operator')]
     encrypted = run('sops', '--encrypt', '--age', ','.join(recipients), '--input-type', 'json', '--output-type', 'yaml',
                     '/dev/stdin', input=json.dumps(values)).stdout
+    if check:
+        check(encrypted, dest, run)
     _write(dest/filename, encrypted)
     run('git', '-C', str(dest), 'add', filename)
 
@@ -233,7 +235,7 @@ def prepare_agent(machine, dest, *, menus=None):
     if machine['agent']['mode'] == 'off':
         return
     if configured(dest):
-        check_saved(dest)
+        check_saved(dest, run)
         # An earlier attempt may have written the files and failed before adding them.
         run('git', '-C', str(dest), 'add', PROFILE, ENCRYPTED)
         return
@@ -244,7 +246,7 @@ def prepare_agent(machine, dest, *, menus=None):
     if not path:
         raise KeyboardInterrupt
     profile, secret = load_pack(path)
-    _write_secret(dest, ENCRYPTED, secret)
+    _write_secret(dest, ENCRYPTED, secret, check_encrypted)
     _write(dest / PROFILE, json.dumps(profile, indent=2, ensure_ascii=False) + "\n")
     run('git', '-C', str(dest), 'add', PROFILE)
 

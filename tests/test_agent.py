@@ -1,6 +1,8 @@
 """nixagent settings and access files; no network or Nix evaluation."""
+import base64
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -18,14 +20,30 @@ from nix2office.maintenance import render_machine
 
 
 INVITE = "nixagent1.c2VjcmV0"
-ENCRYPTED = "invite: ENC[AES256_GCM,data:x,type:str]\nnetwork-secret: ENC[AES256_GCM,data:y,type:str]\nsops:\n    mac: ENC[AES256_GCM,data:z,type:str]\n"
+CREDENTIAL = "hidden" + "A" * 37 + "="
+NETWORK = {"name": "n", "address": "10.199.0.2", "hub": "10.199.0.1:7443", "local": "127.0.0.1:17443",
+           "peers": ["tcp://hub:11020"]}
+VALUE = f"ENC[AES256_GCM,data:eA==,iv:{'e' * 43}=,tag:{'g' * 22}==,type:str]"
+CACHE_KEY = f"cache-1:{'A' * 43}="
+RECIPIENT = "age1" + "q" * 58
+KEY = base64.b64encode(b"age-encryption.org/v1\n-> X25519 " + b"A" * 43 + b"\n" + b"B" * 43 + b"\n--- " + b"C" * 43 + b"\n" + b"D" * 64).decode()
+ARMOR = [KEY[i:i + 64] for i in range(0, len(KEY), 64)]
+ENTRY = "        - enc: |\n" + "".join(f"            {line}\n" for line in (
+    "-----BEGIN AGE ENCRYPTED FILE-----", *ARMOR, "-----END AGE ENCRYPTED FILE-----")) + f"          recipient: {RECIPIENT}\n"
+ENCRYPTED = (f"invite: {VALUE}\nnetwork-secret: {VALUE}\nsops:\n    age:\n{ENTRY}{ENTRY}"
+             f"    lastmodified: \"2026-12-28T10:00:00Z\"\n    mac: {VALUE}\n    unencrypted_suffix: _unencrypted\n    version: 3.13.3\n")
+
+
+
+def tools(*args, **kwargs):
+    """Stands in for age-keygen, sops and git."""
+    out = {"age-keygen": RECIPIENT, "sops": json.dumps({"invite": INVITE, "network-secret": CREDENTIAL})}.get(args[0], "")
+    return subprocess.CompletedProcess(args, 0, stdout=out)
 
 
 def pack(directory, profile=None, secret=None):
-    network = {"name": "n", "address": "10.199.0.2", "hub": "10.199.0.1:7443", "local": "127.0.0.1:17443",
-               "peers": ["tcp://hub:11020"]}
-    (directory / agent.PROFILE).write_text(json.dumps(profile or {"v": 1, "name": "pc1", "mode": "apply", "network": network}))
-    (directory / agent.SECRETS).write_text(json.dumps(secret or {"invite": INVITE, "network-secret": "hidden"}))
+    (directory / agent.PROFILE).write_text(json.dumps(profile or {"v": 1, "name": "pc1", "mode": "apply", "network": NETWORK}))
+    (directory / agent.SECRETS).write_text(json.dumps(secret or {"invite": INVITE, "network-secret": CREDENTIAL}))
 
 
 class AgentTests(unittest.TestCase):
@@ -56,11 +74,34 @@ class AgentTests(unittest.TestCase):
             pack(directory)
             profile, secret = agent.load_pack(name)
             self.assertNotIn("mode", profile)
-            self.assertEqual(secret["network-secret"], "hidden")
+            self.assertEqual(secret["network-secret"], CREDENTIAL)
             pack(directory, secret={"invite": INVITE})
             self.assertIn("различни", agent.pack_check(name))
-            pack(directory, secret={"invite": "very-secret", "network-secret": "hidden"})
+            for nested in ({"password_unencrypted": "hidden"}, ["hidden"], 5, "", "hidden"):
+                pack(directory, secret={"invite": INVITE, "network-secret": nested})
+                self.assertIsNot(agent.pack_check(name), True)
+            # SOPS keeps the order, and check_saved knows only one.
+            pack(directory, secret={"network-secret": CREDENTIAL, "invite": INVITE})
+            self.assertEqual(list(agent.load_pack(name)[1]), ["invite", "network-secret"])
+            pack(directory, secret={"invite": "very-secret", "network-secret": CREDENTIAL})
             self.assertNotIn("very-secret", agent.pack_check(name))
+
+    def test_repeated_keys_are_refused(self):
+        with TemporaryDirectory() as name:
+            directory = Path(name)
+            for file, first in ((agent.PROFILE, '"v": 1'), (agent.SECRETS, f'"invite": "{INVITE}"')):
+                pack(directory)
+                text = (directory / file).read_text()
+                (directory / file).write_text("{" + first + ", " + text[1:])
+                self.assertIsNot(agent.pack_check(name), True)
+            pack(directory)
+            (directory / agent.ENCRYPTED).write_text(ENCRYPTED)
+            agent.check_saved(directory, tools)
+            text = (directory / agent.PROFILE).read_text()
+            (directory / agent.PROFILE).write_text('{"cache": {"url": "https://u:hidden@c"}, "cache": {}, ' + text[1:])
+            with self.assertRaises(ConfigError) as raised:
+                agent.check_saved(directory, tools)
+            self.assertNotIn("hidden", str(raised.exception))
 
     def test_import_encrypts_only_the_secret_and_happens_once(self):
         with TemporaryDirectory() as source, TemporaryDirectory() as target:
@@ -68,9 +109,9 @@ class AgentTests(unittest.TestCase):
             dest = Path(target)
             machine = create()
             machine["agent"]["mode"] = "report"
-            encrypt = lambda dest, name, values: (dest / name).write_text(ENCRYPTED)
+            encrypt = lambda dest, name, values, check: (dest / name).write_text(ENCRYPTED)
             with patch.object(deployment, "_write_secret", side_effect=encrypt) as write, \
-                    patch.object(deployment, "run"), \
+                    patch.object(deployment, "run", side_effect=tools), \
                     patch.object(deployment.os, "isatty", return_value=True), \
                     patch("builtins.input", return_value=source) as ask:
                 deployment.prepare_agent(machine, dest)
@@ -89,23 +130,40 @@ class AgentTests(unittest.TestCase):
             machine["agent"]["mode"] = "report"
             for text in ("invite: hidden\n", ENCRYPTED + "network-secret: hidden\n", ENCRYPTED + "---\ninvite: hidden\n",
                          ENCRYPTED + "    network-secret: hidden\n",
-                         "# hidden\n" + ENCRYPTED, ENCRYPTED.replace("ENC[AES256_GCM,data:x,type:str]", "hidden")):
+                         "# hidden\n" + ENCRYPTED, ENCRYPTED.replace(VALUE, "hidden", 1),
+                         # A line added between, inside or at the end of the age blocks.
+                         ENCRYPTED.replace(ENTRY, ENTRY + "            hidden\n", 1),
+                         ENCRYPTED.replace(ARMOR[1], ARMOR[1] + "\n            hidden", 1),
+                         ENCRYPTED.replace(ARMOR[1], ARMOR[1] + "\n            " + "hidden00" * 8, 1),
+                         ENCRYPTED.replace(ARMOR[-1], ARMOR[-1] + "\n            hidden00", 1)):
                 (dest / agent.ENCRYPTED).write_text(text)
-                with patch.object(deployment, "run") as run, self.assertRaises(ConfigError) as raised:
+                with patch.object(deployment, "run", side_effect=tools) as run, self.assertRaises(ConfigError) as raised:
                     deployment.prepare_agent(machine, dest)
-                run.assert_not_called()
+                self.assertNotIn("git", [call.args[0] for call in run.call_args_list])
                 self.assertNotIn("hidden", str(raised.exception))
 
     def test_public_profile_has_no_credentials(self):
         for url in ("https://user:hidden@cache", "https://cache?token=hidden", "s3://b?endpoint=hidden%3Ap%40h",
-                    "s3://b?endpoint=a&endpoint=hidden", "hidden", None):
+                    "s3://b?endpoint=a&endpoint=hidden", "hidden", None,
+                    "https://cache/hidden0123456789abcdef0123456789", "https://cache/hidden%3Ap", "https://cache/token=hidden",
+                    "https://cache/#hidden", "https://cache/a\nhidden", "https://cache:hidden", "https://cache?region=a&&profile=b", "https://cache?",
+                    "https://cache\n", "s3://b?endpoint=https://minio/hidden0123456789abcdef0123456789", "s3://b?profile=hidden0123456789abcdef0123456789"):
             with self.assertRaises(ConfigError) as raised:
-                agent.check_profile({"v": 1, "cache": {"url": url, "key": "k"}})
+                agent.check_profile({"v": 1, "cache": {"url": url, "key": CACHE_KEY}})
             self.assertNotIn("hidden", str(raised.exception))
-        agent.check_profile({"v": 1, "cache": {"url": "s3://bucket?region=eu-west-1", "key": "k"}})
-        for peer in ("tcp://u:p@hub:1", "tcp://hub:1?token=x"):
+        for url in ("s3://bucket?region=eu-west-1", "https://cache.example.com:8443/main/~x/", "http://[fd00::1]:5000", "s3://b?endpoint=https://minio.lan:9000"):
+            agent.check_profile({"v": 1, "cache": {"url": url, "key": CACHE_KEY}})
+        for key in ("hidden", {"password": "hidden"}, None, CACHE_KEY + "x"):
             with self.assertRaises(ConfigError):
-                agent.check_profile({"v": 1, "network": {"peers": [peer]}})
+                agent.check_profile({"v": 1, "cache": {"url": "https://cache", "key": key}})
+        for extra in ({"name": {"a": "hidden"}}, {"mode": "hidden"}, {"network": NETWORK | {"hub": "hidden"}},
+                      {"network": NETWORK | {"name": ["hidden"]}}, {"network": NETWORK | {"peers": []}}, {"network": {}}, {"cache": {}}):
+            with self.assertRaises(ConfigError):
+                agent.check_profile({"v": 1, **extra})
+        agent.check_profile({"v": 1, "network": NETWORK | {"peers": ["tcp://hub.example.com.:1", "wss://[fd00::1]:443"]}})
+        for peer in ("tcp://u:p@hub:1", "tcp://hub:1?token=x", "tcp://hub:hidden:1", "tcp://hub", 5):
+            with self.assertRaises(ConfigError):
+                agent.check_profile({"v": 1, "network": NETWORK | {"peers": [peer]}})
 
     def test_real_sops_output_is_accepted(self):
         if not (shutil.which("sops") and shutil.which("age-keygen")):
@@ -113,12 +171,42 @@ class AgentTests(unittest.TestCase):
         with TemporaryDirectory() as name:
             dest = Path(name)
             (dest / "keys").mkdir()
-            for key in ("host", "operator"):
-                subprocess.run(["age-keygen", "-o", str(dest / "keys" / f"{key}.age")], check=True, capture_output=True)
-            pack(dest)
+            classic = ["-pq=false"] if "-pq" in subprocess.run(["age-keygen", "--help"], capture_output=True, text=True).stderr else []
             subprocess.run(["git", "init", "-q", name], check=True)
-            deployment._write_secret(dest, agent.ENCRYPTED, {"invite": INVITE, "network-secret": "hidden"})
-            agent.check_saved(dest)
+            for options in (classic, []):
+                for key in ("host", "operator"):
+                    (dest / "keys" / f"{key}.age").unlink(missing_ok=True)
+                    subprocess.run(["age-keygen", *options, "-o", str(dest / "keys" / f"{key}.age")], check=True, capture_output=True)
+                pack(dest)
+                deployment._write_secret(dest, agent.ENCRYPTED, {"invite": INVITE, "network-secret": CREDENTIAL})
+                agent.check_saved(dest, deployment.run)
+                text = (dest / agent.ENCRYPTED).read_text()
+                recipients = re.findall(r"recipient: (\S+)", text)
+                self.assertTrue(agent.sops_file(text, recipients))
+                lines = text.splitlines(keepends=True)
+                for number in range(len(lines) + 1):
+                    for added in ("            hidden\n", "            " + "hidden00" * 8 + "\n", "    version: 1.2.3\n"):
+                        self.assertFalse(agent.sops_file("".join(lines[:number] + [added] + lines[number:]), recipients), number)
+                for place in ("data:", "iv:", "tag:", "recipient: age1", "mac: ENC[AES256_GCM,data:"):
+                    for added in ("plainsecret", "plainsecret00000"):
+                        (dest / agent.ENCRYPTED).write_text(text.replace(place, place + added, 1))
+                        with self.assertRaises((ConfigError, deployment.PreparationError), msg=place):
+                            agent.check_saved(dest, deployment.run)
+                # Damage in the block of either key is found, although the other key still decrypts.
+                for block in re.findall(r"BEGIN AGE ENCRYPTED FILE-----\n(.*?) +-----END", text, re.DOTALL):
+                    line = block.splitlines()[-2]
+                    (dest / agent.ENCRYPTED).write_text(text.replace(line, line[:-12] + "plainsecret0", 1))
+                    with self.assertRaises((ConfigError, deployment.PreparationError)):
+                        agent.check_saved(dest, deployment.run)
+                # A foreign SOPS configuration may leave the values readable.
+                rules = dest / "rules.yaml"
+                rules.write_text('creation_rules: [{unencrypted_regex: "^(invite|network-secret)$"}]')
+                (dest / agent.ENCRYPTED).unlink()
+                with patch.dict(deployment.os.environ, SOPS_CONFIG=str(rules)), self.assertRaises(ConfigError):
+                    deployment._write_secret(dest, agent.ENCRYPTED, {"invite": INVITE, "network-secret": CREDENTIAL}, agent.check_encrypted)
+                self.assertFalse((dest / agent.ENCRYPTED).exists())
+                entry = text[text.index("        - "):text.index("        - ", text.index("        - ") + 5)]
+                self.assertFalse(agent.sops_file(text.replace(entry, entry * 2, 1), recipients))
 
 
 if __name__ == "__main__":

@@ -69,11 +69,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798394231,
-        "narHash": "sha256-SCWTE/nCkxj3SfdTvtnmJc1gM2RdmSa+eLWzuJhRYA0=",
+        "lastModified": 1798479418,
+        "narHash": "sha256-MWe+1BJ/6HnerP43uyIqZeOi+trLTNcTDBDLzsNIeVc=",
         "ref": "refs/heads/main",
-        "rev": "42b4c81cfba7cfcb959acf52c0a7afc5fe2e42ac",
-        "revCount": 2,
+        "rev": "a993f26dc72b444ed3f3029c681cb941aa053f36",
+        "revCount": 5,
         "type": "git",
         "url": "file:///home/yc/work/nixagent"
       },
