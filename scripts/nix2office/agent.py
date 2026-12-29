@@ -65,6 +65,8 @@ CACHE_KEY = r"[A-Za-z0-9._-]{1,64}:[A-Za-z0-9+/]{43}="
 IPV4 = r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}"
 PUBLIC = {"name": r"[a-z0-9][a-z0-9-]{0,62}", "mode": "report|stage|apply"}
 NETWORK = {"name": r"[a-z0-9-]{1,40}", "address": IPV4, "hub": rf"{IPV4}:[0-9]{{1,5}}", "local": r"127\.0\.0\.1:[0-9]{1,5}"}
+# The same expression is in nixagent, internal/proto/notice.go.
+SOURCE = rf"(?:https://{HOST}(?:/[A-Za-z0-9._~-]+)+/?|nostr\+wss://{HOST}/[0-9a-f]{{64}})"
 SECRET = {"invite": r"nixagent1\.[A-Za-z0-9_-]+", "network-secret": r"[A-Za-z0-9+/]{43}="}
 
 
@@ -84,7 +86,7 @@ def check_profile(profile):
     if not isinstance(profile, dict) or type(profile.get("v")) is not int or profile["v"] != 1:
         raise ConfigError("Неподдържана версия на файловете от nixagentctl pack.")
     network, cache = profile.get("network", {}), profile.get("cache", {})
-    if (set(profile) - {"v", "name", "mode", "network", "cache"} or not isinstance(network, dict)
+    if (set(profile) - {"v", "name", "mode", "network", "cache", "notices"} or not isinstance(network, dict)
             or not isinstance(cache, dict) or set(network) - {"name", "address", "hub", "local", "peers"}
             or set(cache) - {"url", "key"} or "network" in profile and set(network) != {*NETWORK, "peers"}
             or "cache" in profile and set(cache) != {"url", "key"}):
@@ -95,6 +97,9 @@ def check_profile(profile):
     peers = network.get("peers", [])
     if not isinstance(peers, list) or "network" in profile and not peers or any(not matches(rf"[a-z]{{2,8}}://(?=.*:[0-9]+$){HOST}", peer) for peer in peers):
         raise ConfigError(f"{PROFILE}: очакват се адреси за среща само като tcp://hub.example.com:11020.")
+    notices = profile.get("notices", [])
+    if not isinstance(notices, list) or len(notices) > 8 or any(not matches(SOURCE, item) or len(item) > 1024 for item in notices):
+        raise ConfigError(f"{PROFILE}: източниците на известия са адреси като https://example.com/notice.json или nostr+wss://.")
     if cache and not public_url(cache.get("url")):
         raise ConfigError(f"{PROFILE} е публичен и адресът на кеша не може да съдържа парола, дълъг код в пътя или непознати параметри.")
     if cache and not matches(CACHE_KEY, cache.get("key")):

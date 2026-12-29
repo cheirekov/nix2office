@@ -165,6 +165,16 @@ class AgentTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 agent.check_profile({"v": 1, "network": NETWORK | {"peers": [peer]}})
 
+    def test_notice_sources(self):
+        relay = "nostr+wss://relay.example.com/" + "a" * 64
+        agent.check_profile({"v": 1, "notices": []})
+        agent.check_profile({"v": 1, "notices": ["https://example.com/nixagent/notice.json", relay]})
+        for notices in ("https://example.com/n", ["http://example.com/n"], ["https://u:hidden@example.com/n"],
+                        ["https://example.com/n?token=hidden"], ["https://example.com"], [relay + "hidden"], [5], [relay] * 9):
+            with self.assertRaises(ConfigError) as raised:
+                agent.check_profile({"v": 1, "notices": notices})
+            self.assertNotIn("hidden", str(raised.exception))
+
     def test_real_sops_output_is_accepted(self):
         if not (shutil.which("sops") and shutil.which("age-keygen")):
             self.skipTest("sops is not available")
