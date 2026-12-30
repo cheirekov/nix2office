@@ -16,9 +16,8 @@
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    # Local until nixagent is published. Replace before this branch is merged.
     nixagent = {
-      url = "git+file:///home/yc/work/nixagent";
+      url = "github:cheirekov/nixagent/v0.1.0-beta.1";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.home-manager.follows = "home-manager";
     };

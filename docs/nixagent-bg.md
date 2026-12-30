@@ -12,6 +12,16 @@ nixagent е агент, чрез който администраторът ви�
 
 ## Включване
 
+Кодът на агента е в [cheirekov/nixagent](https://github.com/cheirekov/nixagent). Nix2office
+ползва версия `v0.1.0-beta.1`. На компютъра за управление вземете инструментите от същия таг:
+
+```sh
+nix shell github:cheirekov/nixagent/v0.1.0-beta.1#hub
+```
+
+Първоначалната настройка на управлението (`nixagentctl init` и `serve`) е описана в
+[ръководството на nixagent](https://github.com/cheirekov/nixagent/blob/v0.1.0-beta.1/docs/guide-bg.md).
+
 Най-лесно е с общ код. Един и същ код служи за няколко машини, а всяка чака вашето одобрение.
 
 1. При управлението изпълнете:
