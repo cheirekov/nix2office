@@ -35,6 +35,21 @@ ENCRYPTED = (f"invite: {VALUE}\nnetwork-secret: {VALUE}\nsops:\n    age:\n{ENTRY
 
 
 
+JOIN_PROFILE = {"v": 1, "name": "", "mode": "report", "network": NETWORK | {"address": ""}}
+
+
+def join_code(network="n"):
+    code = {"v": 1, "code": "abcd1234", "secret": "hidden", "trust": {}}
+    if network:
+        code["network"] = {"name": network, "credential": CREDENTIAL}
+    return "nixagentjoin1." + base64.urlsafe_b64encode(json.dumps(code).encode()).decode().rstrip("=")
+
+
+def join_pack(directory, code, profile=JOIN_PROFILE):
+    (directory / agent.PROFILE).write_text(json.dumps(profile))
+    (directory / agent.JOIN).write_text(code + "\n")
+
+
 def tools(*args, **kwargs):
     """Stands in for age-keygen, sops and git."""
     out = {"age-keygen": RECIPIENT, "sops": json.dumps({"invite": INVITE, "network-secret": CREDENTIAL})}.get(args[0], "")
@@ -85,6 +100,36 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(list(agent.load_pack(name)[1]), ["invite", "network-secret"])
             pack(directory, secret={"invite": "very-secret", "network-secret": CREDENTIAL})
             self.assertNotIn("very-secret", agent.pack_check(name))
+
+    def test_join_code_is_shared_and_checked(self):
+        with TemporaryDirectory() as name:
+            directory = Path(name)
+            join_pack(directory, join_code())
+            profile, secret = agent.load_pack(name)
+            self.assertEqual(secret, {"join": join_code()})
+            self.assertEqual((profile["name"], profile["network"]["address"]), ("", ""))
+            self.assertNotIn("mode", profile)
+            # The profile decides, so a leftover file of pack changes nothing.
+            (directory / agent.SECRETS).write_text(json.dumps({"invite": INVITE}))
+            self.assertEqual(list(agent.load_pack(name)[1]), ["join"])
+            for code in (join_code("other"), join_code(None), "nixagentjoin1.hidden", "nixagentjoin1.", "hidden", INVITE,
+                         join_code() + " hidden", join_code() + "\nhidden"):
+                join_pack(directory, code)
+                message = agent.pack_check(name)
+                self.assertIsInstance(message, str, code)
+                self.assertNotIn("hidden", message)
+            for profile in (JOIN_PROFILE | {"network": NETWORK}, JOIN_PROFILE | {"name": "pc1"},
+                            {key: value for key, value in JOIN_PROFILE.items() if key != "name"}):
+                join_pack(directory, join_code(), profile)
+                self.assertIsInstance(agent.pack_check(name), str)
+            join_pack(directory, join_code(None), {"v": 1, "name": "", "mode": "report"})
+            self.assertIs(agent.pack_check(name), True)
+            (directory / agent.JOIN).unlink()
+            self.assertIn("join-code", agent.pack_check(name))
+        with self.assertRaises(ConfigError):
+            agent.check_pair(JOIN_PROFILE, {"invite": INVITE, "network-secret": CREDENTIAL})
+        with self.assertRaises(ConfigError):
+            agent.check_secret({"join": join_code(), "invite": INVITE})
 
     def test_repeated_keys_are_refused(self):
         with TemporaryDirectory() as name:
@@ -187,6 +232,18 @@ class AgentTests(unittest.TestCase):
                 for key in ("host", "operator"):
                     (dest / "keys" / f"{key}.age").unlink(missing_ok=True)
                     subprocess.run(["age-keygen", *options, "-o", str(dest / "keys" / f"{key}.age")], check=True, capture_output=True)
+                # A real join code is about 1300 characters and must stay on one line.
+                long = join_code().split(".")[1]
+                code = json.loads(base64.urlsafe_b64decode(long + "=" * (-len(long) % 4)))
+                code["trust"] = {"hub": "x" * 900}
+                code = "nixagentjoin1." + base64.urlsafe_b64encode(json.dumps(code).encode()).decode().rstrip("=")
+                join_pack(dest, code)
+                deployment._write_secret(dest, agent.ENCRYPTED, {"join": code}, agent.check_encrypted)
+                agent.check_saved(dest, deployment.run)
+                self.assertNotIn(code[14:40], (dest / agent.ENCRYPTED).read_text())
+                (dest / agent.PROFILE).write_text(json.dumps(JOIN_PROFILE | {"name": "pc1", "network": NETWORK}))
+                with self.assertRaises(ConfigError):
+                    agent.check_saved(dest, deployment.run)
                 pack(dest)
                 deployment._write_secret(dest, agent.ENCRYPTED, {"invite": INVITE, "network-secret": CREDENTIAL})
                 agent.check_saved(dest, deployment.run)

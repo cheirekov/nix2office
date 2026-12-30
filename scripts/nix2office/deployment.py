@@ -241,7 +241,7 @@ def prepare_agent(machine, dest, *, menus=None):
         return
     if menus is None and (not os.isatty(0) or not os.isatty(2)):
         raise PreparationError("Файловете за nixagent липсват. Пуснете #maintain в интерактивен терминал.")
-    label = 'Директория от nixagentctl pack:'
+    label = 'Директория от nixagentctl join-code или pack:'
     path = input(label + ' ') if menus is None else menus.text(label, validate=pack_check).ask()
     if not path:
         raise KeyboardInterrupt

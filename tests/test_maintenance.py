@@ -137,7 +137,7 @@ class MaintenanceTests(unittest.TestCase):
 
 class DashboardDeliveryTests(unittest.TestCase):
     def simulate(self, *, hostname="office1", active=SYSTEM, reboot=False, receipt="Прехвърлени: 2 store paths",
-                 has_agent=False, busy=False):
+                 has_agent=False, busy=False, joining="inactive"):
         machine = validate_machine({"hostname": "office1", "disk": "/dev/disk/by-id/ata-EXAMPLE"})
         commands = []
 
@@ -149,6 +149,10 @@ class DashboardDeliveryTests(unittest.TestCase):
                 output = hostname
             elif "/etc/nixagent/source.json" in operation:
                 output = "yes" if has_agent else ""
+            elif "nixagent-join.service" in operation:
+                if isinstance(joining, type):
+                    raise joining()
+                output = joining
             elif busy and "switch-to-configuration" in operation:
                 raise subprocess.CalledProcessError(m.AGENT_BUSY, command)
             elif operation == "readlink -f /run/current-system":
@@ -208,6 +212,16 @@ class DashboardDeliveryTests(unittest.TestCase):
         result, _, _, transfers = self.simulate(has_agent=True, reboot=True)
         self.assertIn("Обновено успешно", result)
         self.assertEqual(transfers, 1)
+
+    def test_waiting_for_approval_is_shown(self):
+        self.assertNotIn("одобрение", self.simulate()[0])
+        for state in ("active", "activating"):
+            result = self.simulate(joining=state)[0]
+            self.assertIn("Обновено успешно", result)
+            self.assertIn("nixagentctl approve", result)
+        # The activation has succeeded, also when this last question fails.
+        for error in (KeyboardInterrupt, OSError, m.PreparationError):
+            self.assertIn("Обновено успешно", self.simulate(joining=error)[0])
 
     def test_running_agent_update_is_not_reported_as_partial(self):
         result, commands, _, _ = self.simulate(busy=True)

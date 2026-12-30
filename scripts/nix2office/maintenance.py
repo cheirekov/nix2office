@@ -244,7 +244,7 @@ def review(before, after, source, selected_source, catalog, lock_path, new_rustd
     if wireguard_secret:
         print(f"  wireguard.yaml: {wireguard_secret} на криптираните WireGuard ключове")
     if new_agent:
-        print("  nixagent.json и nixagent.yaml: импорт на адреса и криптирана покана за управлението")
+        print("  nixagent.json и nixagent.yaml: импорт на адреса и криптиран код или покана за управлението")
     if before["agent"]["mode"] != "off" and after["agent"]["mode"] == "off":
         print("  Агентът ще бъде премахнат. Машината повече няма да се вижда в управлението.")
     if not changes and selected_source == source and not adds_unfree:
@@ -774,7 +774,17 @@ def apply_system(system, deployment, machine, args, q=None):
                     raise PreparationError(f"Активацията може да е частична. Провери активната система.\n"
                                            f"При нужда избери предишната генерация от boot менюто: {old}\n"
                                            f"{error}") from None
-            result = f"Обновено успешно: {actual}\nАктивна: {system}\nПредишна: {old}"
+            waiting = ""
+            try:
+                # The unit exits after approval and is skipped on a registered machine.
+                with q.operation("Проверка на връзката с управлението") if q else nullcontext() as screen:
+                    state = inspect("systemctl is-active nixagent-join.service || true", screen)
+                if state in ("active", "activating"):
+                    waiting = ("\nМашината чака одобрение в управлението. Кодът за сверка е в journalctl -u nixagent-join. "
+                               "Сравни го с nixagentctl pending и изпълни nixagentctl approve КОД --name ИМЕ.")
+            except (KeyboardInterrupt, OSError, subprocess.SubprocessError, PreparationError):
+                pass  # The activation has already succeeded.
+            result = f"Обновено успешно: {actual}\nАктивна: {system}\nПредишна: {old}{waiting}"
             if q:
                 result = receipt + "\n" + result
                 q.section = "Обновено успешно"
@@ -790,7 +800,7 @@ def apply_system(system, deployment, machine, args, q=None):
                     except (KeyboardInterrupt, OSError, subprocess.SubprocessError):
                         result += "\nНе е потвърдено приемането на заявката за рестарт. Провери машината."
                 return result
-            print("Обновено успешно. При нов kernel рестартирайте в удобен момент.")
+            print("Обновено успешно. При нов kernel рестартирайте в удобен момент." + waiting)
             return result
         finally:
             del password

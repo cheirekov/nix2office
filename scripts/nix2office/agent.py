@@ -10,6 +10,7 @@ from .config import ConfigError
 
 PROFILE = "nixagent.json"
 SECRETS = "nixagent-secret.json"
+JOIN = "nixagent-join"
 ENCRYPTED = "nixagent.yaml"
 
 
@@ -24,7 +25,7 @@ RECIPIENT = r"recipient: (age1[a-z0-9]+)\n"
 AGE_ENTRY = rf"        - (?:enc: \|\n{ARMOR}          {RECIPIENT}|{RECIPIENT}          enc: \|\n{ARMOR})"
 # The whole file as SOPS writes it for age recipients, in its own order.
 SOPS_FILE = re.compile(
-    rf"invite: {VALUE}\n(?:network-secret: {VALUE}\n)?sops:\n    age:\n((?:{AGE_ENTRY})+)"
+    rf"(?:join: {VALUE}\n|invite: {VALUE}\n(?:network-secret: {VALUE}\n)?)sops:\n    age:\n((?:{AGE_ENTRY})+)"
     rf"    lastmodified: \"[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}T[0-9:]{{8}}Z\"\n    mac: {VALUE}\n"
     r"    unencrypted_suffix: _unencrypted\n    version: [0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\n")
 # One stanza, classic or post-quantum, and the 32-byte data key. The exact length leaves
@@ -67,11 +68,20 @@ PUBLIC = {"name": r"[a-z0-9][a-z0-9-]{0,62}", "mode": "report|stage|apply"}
 NETWORK = {"name": r"[a-z0-9-]{1,40}", "address": IPV4, "hub": rf"{IPV4}:[0-9]{{1,5}}", "local": r"127\.0\.0\.1:[0-9]{1,5}"}
 # The same expression is in nixagent, internal/proto/notice.go.
 SOURCE = rf"(?:https://{HOST}(?:/[A-Za-z0-9._~-]+)+/?|nostr\+wss://{HOST}/[0-9a-f]{{64}})"
+# Files from join-code have no name and address. The machine gets them after approval.
+JOIN_PUBLIC = PUBLIC | {"name": ""}
+JOIN_NETWORK = NETWORK | {"address": ""}
+JOIN_CODE = r"nixagentjoin1\.[A-Za-z0-9_-]+"
 SECRET = {"invite": r"nixagent1\.[A-Za-z0-9_-]+", "network-secret": r"[A-Za-z0-9+/]{43}="}
 
 
 def matches(pattern, value):
     return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def joins(profile):
+    """True for the profile of join-code, which several machines share. agent.nix has the same rule."""
+    return profile.get("name") == ""
 
 
 def public_url(value):
@@ -84,14 +94,15 @@ def public_url(value):
 
 def check_profile(profile):
     if not isinstance(profile, dict) or type(profile.get("v")) is not int or profile["v"] != 1:
-        raise ConfigError("Неподдържана версия на файловете от nixagentctl pack.")
+        raise ConfigError("Неподдържана версия на файловете от nixagentctl.")
     network, cache = profile.get("network", {}), profile.get("cache", {})
     if (set(profile) - {"v", "name", "mode", "network", "cache", "notices"} or not isinstance(network, dict)
             or not isinstance(cache, dict) or set(network) - {"name", "address", "hub", "local", "peers"}
             or set(cache) - {"url", "key"} or "network" in profile and set(network) != {*NETWORK, "peers"}
             or "cache" in profile and set(cache) != {"url", "key"}):
         raise ConfigError(f"Непознато или липсващо поле в {PROFILE}.")
-    for values, patterns in ((profile, PUBLIC), (network, NETWORK)):
+    shared = joins(profile)
+    for values, patterns in ((profile, JOIN_PUBLIC if shared else PUBLIC), (network, JOIN_NETWORK if shared else NETWORK)):
         if any(key in values and not matches(pattern, values[key]) for key, pattern in patterns.items()):
             raise ConfigError(f"Неочаквана стойност в {PROFILE}.")
     peers = network.get("peers", [])
@@ -107,6 +118,10 @@ def check_profile(profile):
 
 
 def check_secret(secret):
+    if isinstance(secret, dict) and set(secret) == {"join"}:
+        if not matches(JOIN_CODE, secret["join"]):
+            raise ConfigError(f"{JOIN} не съдържа код от nixagentctl join-code.")
+        return
     # SOPS leaves a nested name_unencrypted readable, so only two plain texts are accepted.
     if not isinstance(secret, dict) or set(secret) - set(SECRET):
         raise ConfigError(f"Непознато поле в {SECRETS}.")
@@ -148,25 +163,45 @@ def check_saved(deployment, run):
     check_pair(profile, secret)
 
 
+def join_network(code):
+    """The service network inside a join code, or None. Errors never repeat the code."""
+    try:
+        text = code.partition(".")[2]
+        network = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))).get("network")
+        return None if network is None else network["name"]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ConfigError(f"Кодът в {JOIN} е непълен или повреден.") from None
+
+
 def check_pair(profile, secret):
+    if joins(profile) != ("join" in secret):
+        raise ConfigError("Публичният файл и тайната са от различни команди на nixagentctl.")
+    if "join" in secret:
+        if join_network(secret["join"]) != profile.get("network", {}).get("name"):
+            raise ConfigError("Публичният файл и кодът са за различни служебни мрежи.")
+        return
     if ("network" in profile) != ("network-secret" in secret):
         raise ConfigError("Публичният файл и тайната са от различни изпълнения на nixagentctl pack.")
 
 
 def load_pack(directory):
-    """Read the directory made by nixagentctl pack. Errors never repeat its content."""
+    """Read the directory made by nixagentctl join-code or pack. Errors never repeat its content."""
     directory = Path(directory).expanduser()
     try:
         profile = read_json(directory / PROFILE)
-        secret = read_json(directory / SECRETS)
+        if isinstance(profile, dict) and joins(profile):
+            secret = {"join": (directory / JOIN).read_text(encoding="ascii").strip()}
+        else:
+            secret = read_json(directory / SECRETS)
     except (OSError, ValueError):
-        raise ConfigError(f"Нужна е директория от nixagentctl pack с {PROFILE} и {SECRETS}.") from None
+        raise ConfigError(f"Нужна е директория с {PROFILE} и {JOIN} от nixagentctl join-code "
+                          f"или с {PROFILE} и {SECRETS} от nixagentctl pack.") from None
     check_profile(profile)
     check_secret(secret)
     check_pair(profile, secret)
     # machine.toml decides what is allowed, so there is only one place to change it.
     profile.pop("mode", None)
-    return profile, {key: secret[key] for key in SECRET if key in secret}
+    return profile, {key: secret[key] for key in ("join", *SECRET) if key in secret}
 
 
 def pack_check(value):
