@@ -48,6 +48,8 @@ in
           nixagent-join = {
             inherit (cfg) sopsFile;
             key = "join";
+            # A machine that still waits reads the code only when it starts.
+            restartUnits = [ "nixagent-join.service" ];
           };
         }
       else

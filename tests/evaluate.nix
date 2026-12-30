@@ -382,6 +382,7 @@ let
         && c.services.nixagent.tokenFile == null
         && c.services.nixagent.network.secretFile == null
         && c.sops.secrets.nixagent-join.key == "join"
+        && c.sops.secrets.nixagent-join.restartUnits == [ "nixagent-join.service" ]
         && !(c.sops.secrets ? nixagent-invite)
       );
     # The service network never shares anything with the user's own EasyTier.
