@@ -13,14 +13,14 @@ nixagent е агент, чрез който администраторът ви�
 ## Включване
 
 Кодът на агента е в [cheirekov/nixagent](https://github.com/cheirekov/nixagent). Nix2office
-ползва версия `v0.1.0-beta.1`. На компютъра за управление вземете инструментите от същия таг:
+ползва версия `v0.1.0-beta.2`. На компютъра за управление вземете инструментите от същия таг:
 
 ```sh
-nix shell github:cheirekov/nixagent/v0.1.0-beta.1#hub
+nix shell github:cheirekov/nixagent/v0.1.0-beta.2#hub
 ```
 
 Първоначалната настройка на управлението (`nixagentctl init` и `serve`) е описана в
-[ръководството на nixagent](https://github.com/cheirekov/nixagent/blob/v0.1.0-beta.1/docs/guide-bg.md).
+[ръководството на nixagent](https://github.com/cheirekov/nixagent/blob/v0.1.0-beta.2/docs/guide-bg.md).
 
 Най-лесно е с общ код. Един и същ код служи за няколко машини, а всяка чака вашето одобрение.
 
@@ -61,6 +61,10 @@ mode = "report"
 
 Общият код не носи настройки за кеш. Ако машината ще сваля системи от ваш Nix кеш, ползвайте
 покана и добавете `--cache-url АДРЕС --cache-key КЛЮЧ` към `nixagentctl pack`.
+
+Администраторът вижда активните TCP връзки по услуги само ако машината го разрешава. По подразбиране е изключено.
+Помощникът пита за това след избора на режим. В `machine.toml` настройката е `connections = true` в раздел `[agent]`.
+Показва ги `nixagentctl connections ИМЕ`. Преди това управлението трябва да е обновено до 0.1.0-beta.2.
 
 ## Обновяване с #maintain
 

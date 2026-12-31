@@ -24,6 +24,11 @@ in
       default = "off";
       description = "What the administrator may do through nixagent. The machine enforces it.";
     };
+    connections = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Let the administrator see the TCP connections of the machine on request.";
+    };
     profile = lib.mkOption {
       type = lib.types.nullOr lib.types.path;
       default = null;
@@ -68,7 +73,7 @@ in
         };
     services.nixagent = {
       enable = true;
-      inherit (cfg) mode profile;
+      inherit (cfg) mode profile connections;
       origin = "nix2office";
       joinFile = lib.mkIf joins config.sops.secrets.nixagent-join.path;
       tokenFile = lib.mkIf (!joins) config.sops.secrets.nixagent-invite.path;

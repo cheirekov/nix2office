@@ -300,8 +300,16 @@ def edit_samba(machine, q):
 
 def edit_agent(machine, q):
     mode = choice(q, "Какво може да прави администраторът през nixagent", AGENT_MODES, machine["agent"]["mode"])
-    if mode is not None:
-        machine["agent"]["mode"] = mode
+    if mode is None:
+        return
+    machine["agent"]["mode"] = mode
+    if mode == "off":
+        machine["agent"]["connections"] = False
+        return
+    connections = choice(q, "Може ли администраторът да вижда активните мрежови връзки при поискване", YES_NO,
+                         machine["agent"]["connections"])
+    if connections is not None:
+        machine["agent"]["connections"] = connections
 
 
 def files_summary(machine):

@@ -52,7 +52,7 @@ EDITABLE = {
             "wireguard_addresses", "wireguard_dns", "wireguard_mtu", "wireguard_public_key",
             "wireguard_endpoint", "wireguard_allowed_ips", "wireguard_keepalive", "wireguard_autoconnect",
             "wireguard_preshared_key"),
-    "agent": ("mode",),
+    "agent": ("mode", "connections"),
     "thin_client": ("profiles", "portals", "credentials", "redirect", "kep_provider", "usb_storage",
                     "allow_other_account", "allow_personal_connections", "fullscreen",
                     "unicode_keyboard", "gfx", "startup", "startup_profile",
@@ -156,6 +156,9 @@ def render_machine(original, changes):
         if section == "apps" and fields.get("packages") == []:
             # An absent empty setting also works with pre-catalog adapters.
             del table["packages"]
+        if section == "agent" and not table.get("connections"):
+            # Older pinned revisions reject the key.
+            table.pop("connections", None)
         if section == "vpn":
             for key, value in fields.items():
                 if key in OPTIONAL_VPN_KEYS and not value:

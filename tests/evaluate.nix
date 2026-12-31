@@ -223,6 +223,7 @@ let
                 # One machine has its own invitation, another uses a shared join code.
                 agent = lib.mkIf (variant.services || name == "hybrid") {
                   mode = lib.mkForce "report";
+                  connections = lib.mkForce variant.services;
                   profile = lib.mkForce (
                     if variant.services then agentProfile "pc1" "10.199.0.2" else agentProfile "" ""
                   );
@@ -385,6 +386,7 @@ let
         && c.sops.secrets.nixagent-join.restartUnits == [ "nixagent-join.service" ]
         && !(c.sops.secrets ? nixagent-invite)
       );
+    assert c.services.nixagent.connections == variant.services;
     # The service network never shares anything with the user's own EasyTier.
     assert
       !variant.services

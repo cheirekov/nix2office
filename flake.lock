@@ -69,16 +69,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1798633307,
-        "narHash": "sha256-X5eZhSLimZta8oteCgFyB75QSdQsC+7VllJm0gO1HAk=",
+        "lastModified": 1798726594,
+        "narHash": "sha256-AD9BMGICQGQx93wdcj9VqM4PjNv36SCK+chiLQIHifg=",
         "owner": "cheirekov",
         "repo": "nixagent",
-        "rev": "3b750976dde43a318a2e79069df0a82a477ccecf",
+        "rev": "ffbdbb7f17371c284b6add7fc741cd46b48a700a",
         "type": "github"
       },
       "original": {
         "owner": "cheirekov",
-        "ref": "v0.1.0-beta.1",
+        "ref": "v0.1.0-beta.2",
         "repo": "nixagent",
         "type": "github"
       }

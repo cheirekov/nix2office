@@ -75,6 +75,21 @@ class AgentTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             validate_machine(machine)
 
+    def test_connections_are_written_only_when_allowed(self):
+        machine = create()
+        machine["agent"]["mode"] = "report"
+        text = dump_machine(machine)
+        # An older revision rejects the key.
+        self.assertNotIn("connections", text)
+        self.assertNotIn("connections", render_machine(text, {"agent": {"connections": False}}))
+        allowed = render_machine(text, {"agent": {"connections": True}})
+        self.assertIs(validate_machine(tomllib.loads(allowed))["agent"]["connections"], True)
+        self.assertIn("connections = true", dump_machine(validate_machine(tomllib.loads(allowed))))
+        self.assertNotIn("connections", render_machine(allowed, {"agent": {"connections": False}}))
+        machine["agent"]["connections"] = "yes"
+        with self.assertRaises(ConfigError):
+            validate_machine(machine)
+
     def test_older_revision_is_refused(self):
         with patch.object(software, "nix_json", return_value=False) as evaluate:
             software.require_agent_support("github:x/y/z", "off")

@@ -52,7 +52,7 @@ DEFAULTS = {
             "wireguard_endpoint": "", "wireguard_allowed_ips": [], "wireguard_keepalive": 0,
             "wireguard_autoconnect": False, "wireguard_preshared_key": False},
     "admin": {"network": "0.0.0.0/0", "ssh_public_key": ""},
-    "agent": {"mode": "off"},
+    "agent": {"mode": "off", "connections": False},
     "hardware": {"cpu": "", "cpu_vendor": "unknown", "cpu_family": 0, "cpu_model": 0, "cpu_max_mhz": 0,
                  "frequency_drivers": [], "frequency_governors": [], "frequency_current_governors": [],
                  "memory_mib": 0, "threads": 0, "boot_mode": "unknown", "initrd_modules": [], "pci_ids": [], "usb_ids": [], "bluetooth_detected": False},
@@ -369,6 +369,8 @@ def validate_machine(raw):
     validate_public_key(m["admin"]["ssh_public_key"])
     if m["agent"]["mode"] not in AGENT_MODES:
         raise ConfigError("agent.mode: избери off, report, stage или apply.")
+    if not isinstance(m["agent"]["connections"], bool):
+        raise ConfigError("agent.connections трябва да е true или false.")
     for field, value in (("boot_splash", m["boot_splash"]), ("apps.nextcloud", m["apps"]["nextcloud"]), ("apps.artcraft", m["apps"]["artcraft"]),
                          ("sharing.read_only", sharing["read_only"]),
                          *(("vpn." + k, m["vpn"][k]) for k in ("wireguard", "tailscale", "tailscale_auth_key", "zerotier", "easytier", "easytier_gui"))):
@@ -541,6 +543,8 @@ def dump_machine(machine):
             if section == "apps" and key in ("packages", "upstream_pins") and not value:
                 continue
             # Older pinned revisions reject unknown keys.
+            if section == "agent" and key == "connections" and not value:
+                continue
             if section == "vpn" and key in OPTIONAL_VPN_KEYS and not value:
                 continue
             if section == "thin_client" and key in ("kep_provider", "usb_storage", "allow_other_account", "allow_personal_connections", "aws_workspaces", "native_clients") and not value:

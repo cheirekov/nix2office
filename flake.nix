@@ -17,7 +17,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nixagent = {
-      url = "github:cheirekov/nixagent/v0.1.0-beta.1";
+      url = "github:cheirekov/nixagent/v0.1.0-beta.2";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.home-manager.follows = "home-manager";
     };

@@ -40,7 +40,10 @@ let
       "email"
     ];
     performance = [ "cpu_governor" ];
-    agent = [ "mode" ];
+    agent = [
+      "mode"
+      "connections"
+    ];
     remote_support = [
       "mode"
       "id_server"
@@ -274,6 +277,7 @@ in
     # writes both files beside machine.toml.
     agent = {
       mode = agent.mode or "off";
+      connections = agent.connections or false;
       profile = if (agent.mode or "off") != "off" then dirOf file + "/nixagent.json" else null;
       sopsFile = if (agent.mode or "off") != "off" then dirOf file + "/nixagent.yaml" else null;
     };
