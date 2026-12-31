@@ -35,7 +35,8 @@ it starts `wsdd` (WS-Discovery) and `nmbd` (NetBIOS) so Windows and this host
 can find each other in Network. WireGuard uses
 NetworkManager; optional Tailscale has Trayscale GUI; ZeroTier uses its daemon
 and admin CLI. [EasyTier](docs/easytier-bg.md) can run as a service, with its
-official GUI, or both. Account enrollment remains interactive after installation.
+official GUI, or both. [nixagent](docs/nixagent-bg.md) is an opt-in management
+agent, off by default. Account enrollment remains interactive after installation.
 
 ## Full installation wizard
 

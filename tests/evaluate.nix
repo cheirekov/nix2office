@@ -17,6 +17,28 @@ let
       ]
       (builtins.readFile ../examples/machine.toml)
   );
+  agentProfile =
+    name: address:
+    builtins.toFile "nixagent.json" (
+      builtins.toJSON {
+        v = 1;
+        inherit name;
+        network = {
+          name = "service";
+          inherit address;
+          hub = "10.199.0.1:7443";
+          local = "127.0.0.1:17443";
+          peers = [ "tcp://hub.example.org:11020" ];
+        };
+      }
+    );
+  agentSecrets = builtins.toFile "nixagent.yaml" "sops: {}";
+  # The same evaluation as require_agent_support, which has no lib.
+  agentMode =
+    mode:
+    (f.lib.machineModule (builtins.toFile "agent.toml" "[agent]\nmode = \"${mode}\"\n") {
+      lib = { };
+    }).nix2office.agent.mode;
   cases = {
     firefox = {
       role = "office";
@@ -198,6 +220,15 @@ let
                 vpn.easytierGui = lib.mkForce variant.services;
                 vpn.easytierNetwork = lib.mkForce (lib.optionalString variant.services "office");
                 vpn.easytierSecretFile = lib.mkForce "/run/secrets/easytier";
+                # One machine has its own invitation, another uses a shared join code.
+                agent = lib.mkIf (variant.services || name == "hybrid") {
+                  mode = lib.mkForce "report";
+                  connections = lib.mkForce variant.services;
+                  profile = lib.mkForce (
+                    if variant.services then agentProfile "pc1" "10.199.0.2" else agentProfile "" ""
+                  );
+                  sopsFile = lib.mkForce agentSecrets;
+                };
               };
             })
           ];
@@ -337,14 +368,39 @@ let
         && wg.ipv4.dns-search == "office.example;"
         && wg.ipv6.method == "disabled"
       );
-    assert c.services.tailscale.authKeyFile == (if variant.services then "/run/secrets/tailscale" else null);
     assert
-      !variant.services
-      || builtins.elem "--operator=maria" c.services.tailscale.extraUpFlags;
+      c.services.tailscale.authKeyFile == (if variant.services then "/run/secrets/tailscale" else null);
+    assert !variant.services || builtins.elem "--operator=maria" c.services.tailscale.extraUpFlags;
     assert c.services.zerotierone.enable == variant.services;
     assert (builtins.hasAttr "easytier" c.systemd.services) == variant.services;
+    assert !variant.services || lib.hasInfix "--private-mode true" c.systemd.services.easytier.script;
+    assert (builtins.hasAttr "nixagent" c.systemd.services) == (variant.services || name == "hybrid");
+    assert (builtins.hasAttr "nixagent-join" c.systemd.services) == (name == "hybrid");
     assert
-      !variant.services || lib.hasInfix "--private-mode true" c.systemd.services.easytier.script;
+      name != "hybrid"
+      || (
+        c.services.nixagent.joinFile == "/run/secrets/nixagent-join"
+        && c.services.nixagent.tokenFile == null
+        && c.services.nixagent.network.secretFile == null
+        && c.sops.secrets.nixagent-join.key == "join"
+        && c.sops.secrets.nixagent-join.restartUnits == [ "nixagent-join.service" ]
+        && !(c.sops.secrets ? nixagent-invite)
+      );
+    assert c.services.nixagent.connections == variant.services;
+    # The service network never shares anything with the user's own EasyTier.
+    assert
+      !variant.services
+      || (
+        c.services.nixagent.mode == "report"
+        && lib.hasInfix "--no-tun true --no-listener" c.systemd.services.nixagent-network.script
+        && !(lib.hasInfix "15888" c.systemd.services.nixagent-network.script)
+      );
+    assert lib.all (mode: agentMode mode == mode) [
+      "off"
+      "report"
+      "stage"
+      "apply"
+    ];
     assert builtins.elem 11010 c.networking.firewall.allowedUDPPorts == variant.services;
     assert !(variant.services && !thin) || c.security.polkit.enablePkexecWrapper;
     assert

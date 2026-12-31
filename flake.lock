@@ -59,6 +59,30 @@
         "type": "github"
       }
     },
+    "nixagent": {
+      "inputs": {
+        "home-manager": [
+          "home-manager"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798726594,
+        "narHash": "sha256-AD9BMGICQGQx93wdcj9VqM4PjNv36SCK+chiLQIHifg=",
+        "owner": "cheirekov",
+        "repo": "nixagent",
+        "rev": "ffbdbb7f17371c284b6add7fc741cd46b48a700a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "cheirekov",
+        "ref": "v0.1.0-beta.2",
+        "repo": "nixagent",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1792773339,
@@ -96,6 +120,7 @@
         "disko": "disko",
         "home-manager": "home-manager",
         "nix-index-database": "nix-index-database",
+        "nixagent": "nixagent",
         "nixpkgs": "nixpkgs_2",
         "sops-nix": "sops-nix"
       }

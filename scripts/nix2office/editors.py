@@ -1,7 +1,7 @@
 """Field editors shared by install and maintenance dashboards."""
 from copy import deepcopy
 
-from .config import ConfigError, DEFAULTS, validate_machine
+from .config import AGENT_MODES, ConfigError, DEFAULTS, validate_machine
 from .remote_support import edit as edit_remote_support
 from .software import package_delta
 from .tui import Section, choose_section
@@ -298,6 +298,20 @@ def edit_samba(machine, q):
             edit_text(machine, q, "sharing", focus, label)
 
 
+def edit_agent(machine, q):
+    mode = choice(q, "Какво може да прави администраторът през nixagent", AGENT_MODES, machine["agent"]["mode"])
+    if mode is None:
+        return
+    machine["agent"]["mode"] = mode
+    if mode == "off":
+        machine["agent"]["connections"] = False
+        return
+    connections = choice(q, "Може ли администраторът да вижда активните мрежови връзки при поискване", YES_NO,
+                         machine["agent"]["connections"])
+    if connections is not None:
+        machine["agent"]["connections"] = connections
+
+
 def files_summary(machine):
     names = (["VPN"] if machine["role"] == "thin" else ["Синхронизация", "VPN", "SAMBA"])
     return ", ".join(names) + f' · RustDesk · {machine["remote_support"]["mode"]}'
@@ -312,9 +326,10 @@ def edit_files(machine, q):
             Section("vpn", "VPN", vpn_summary(machine["vpn"])),
             *([Section("samba", "SAMBA", "Споделяне на папки с Windows")] if office else []),
             Section("support", "Отдалечена поддръжка", f'RustDesk · {machine["remote_support"]["mode"]}'),
+            Section("agent", "Управление с nixagent", AGENT_MODES[machine["agent"]["mode"]]),
         ]
         focus = choose_section("Мрежа и свързаност", "Избери настройка.", entries, default=focus)
         if focus is None:
             return
         {"sync": edit_sync, "vpn": edit_vpn, "samba": edit_samba,
-         "support": edit_remote_support}[focus](machine, q)
+         "support": edit_remote_support, "agent": edit_agent}[focus](machine, q)

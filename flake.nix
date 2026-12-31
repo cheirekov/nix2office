@@ -16,6 +16,11 @@
       url = "github:Mic92/sops-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    nixagent = {
+      url = "github:cheirekov/nixagent/v0.1.0-beta.2";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.home-manager.follows = "home-manager";
+    };
   };
 
   outputs =
@@ -97,6 +102,7 @@
             inputs.home-manager.nixosModules.home-manager
             inputs.sops-nix.nixosModules.sops
             (import ./modules/comma.nix inputs.nix-index-database)
+            (import ./modules/agent.nix inputs.nixagent)
             ./modules/office.nix
           ];
         };
